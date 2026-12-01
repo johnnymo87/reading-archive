@@ -41,6 +41,10 @@ def _parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true")
 
     sub.add_parser("reindex", help="rebuild index.sqlite3 from docs/")
+
+    sy = sub.add_parser("sync", help="fetch new documents from sources")
+    sy.add_argument("--source", action="append", help="repeatable; default: all")
+    sy.add_argument("--limit", type=int, help="max posts to fetch per source this run")
     return p
 
 
@@ -92,6 +96,34 @@ def _status(idx: Index, a: argparse.Namespace) -> int:
     return 0
 
 
+def _sync(idx: Index, a: argparse.Namespace) -> int:
+    from reading_archive import substack
+
+    wanted = set(a.source or [])
+    known = {s.name for s in substack.SOURCES}
+    if wanted - known:
+        print(f"unknown source(s): {sorted(wanted - known)}; known: {sorted(known)}",
+              file=sys.stderr)
+        return 2
+    rc = 0
+    for src in substack.SOURCES:
+        if wanted and src.name not in wanted:
+            continue
+        try:
+            r = substack.sync_source(idx.root, idx, src, limit=a.limit,
+                                     log=lambda m: print(m, file=sys.stderr, flush=True))
+        except RuntimeError as e:
+            print(f"{src.name}: FAILED: {e}", file=sys.stderr)
+            rc = 1
+            continue
+        print(f"{src.name}: sitemap {r.sitemap_count}, fetched {r.fetched} "
+              f"({r.changed} changed, {r.paywalled} paywalled), {r.gone} gone, "
+              f"{r.errors} errors{', RATE LIMITED' if r.rate_limited else ''}")
+        if r.errors or r.rate_limited:
+            rc = 1
+    return rc
+
+
 def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     try:
@@ -107,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
             return _show(idx, a)
         if a.cmd == "status":
             return _status(idx, a)
+        if a.cmd == "sync":
+            return _sync(idx, a)
         if a.cmd == "reindex":
             n = idx.reindex()
             print(f"indexed {n} documents")
