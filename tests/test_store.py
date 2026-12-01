@@ -53,3 +53,26 @@ def test_retitled_document_moves_not_duplicates(root: Path) -> None:
 def test_doc_path_falls_back_for_unknown_date(root: Path) -> None:
     p = doc_path(root, make_doc(published="", title="x"))
     assert p.parent.name == "undated"
+
+
+def test_title_collision_is_stable_and_never_overwrites(root: Path) -> None:
+    a, _ = write_doc(root, make_doc(key="a", title="Same"))
+    b, changed = write_doc(root, make_doc(key="b", title="Same"))
+    assert changed and a != b and a.exists()
+    b2, changed2 = write_doc(root, make_doc(key="b", title="Same"), existing=b)
+    assert b2 == b and not changed2
+
+
+def test_stale_existing_pointing_at_other_doc_is_not_deleted(root: Path) -> None:
+    other, _ = write_doc(root, make_doc(key="other", title="Other"))
+    p, _ = write_doc(root, make_doc(key="mine", title="Mine"), existing=other, search=False)
+    assert other.exists() and p.exists() and p != other
+    assert read_doc(other).key == "other"
+
+
+def test_unparseable_target_is_not_overwritten(root: Path) -> None:
+    target = doc_path(root, make_doc())
+    target.parent.mkdir(parents=True)
+    target.write_text("garbage")
+    p, _ = write_doc(root, make_doc())
+    assert p != target and target.read_text() == "garbage"

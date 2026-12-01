@@ -40,3 +40,8 @@ def test_cli_refuses_without_sentinel(tmp_path: Path, monkeypatch: pytest.Monkey
 
 def test_cli_search_no_hits_exit_1(root: Path) -> None:
     assert main(["search", "zzzqqq"]) == 1
+
+
+def test_cli_rejects_bad_dates(root: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["search", "x", "--after", "2026-9"])

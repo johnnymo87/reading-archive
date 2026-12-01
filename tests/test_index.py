@@ -131,3 +131,43 @@ def test_reindex_reports_duplicate_keys(root: Path) -> None:
     idx = _index(root)
     assert idx.reindex() == 1
     assert len(idx.duplicates) == 1
+
+
+def test_reindex_is_a_full_rebuild(root: Path, monkeypatch) -> None:
+    import reading_archive.sections as sections
+
+    write_doc(root, make_doc(body="\n\n".join([" ".join(["w"] * 100)] * 6)))
+    idx = _index(root)
+    idx.reindex()
+    assert idx.conn.execute("select count(*) from sections").fetchone()[0] == 2
+    monkeypatch.setattr(sections, "WINDOW_WORDS", 200)
+    monkeypatch.setattr("reading_archive.index.split_sections",
+                        lambda md: sections.split_sections(md, window_words=200))
+    idx.reindex()
+    assert idx.conn.execute("select count(*) from sections").fetchone()[0] == 3
+
+
+def test_reindex_survives_bad_files_and_skips_non_docs(root: Path) -> None:
+    write_doc(root, make_doc(body="pelican"))
+    bad = root / "docs/zvi/2026/2026-01-01-bad.md"
+    bad.write_text("---\ntitle: Hand edited\n---\n\nx")
+    (root / "docs/README.md").write_text("# not a doc\n")
+    idx = _index(root)
+    assert idx.reindex() == 1
+    assert [p for p, _ in idx.errors] == [bad]
+    assert len(idx.search("pelican")) == 1
+
+
+def test_before_excludes_undated(root: Path) -> None:
+    idx = _index(root)
+    idx.upsert(make_doc(key="u", published="", body="budget"))
+    assert idx.search("budget", before="2000-01-01") == []
+
+
+def test_index_open_requires_sentinel(tmp_path: Path) -> None:
+    import pytest
+
+    from reading_archive.config import ArchiveRootMissing
+
+    with pytest.raises(ArchiveRootMissing):
+        Index.open(tmp_path)

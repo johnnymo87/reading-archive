@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from reading_archive.config import SENTINEL_NAME, ArchiveRootMissing
 from reading_archive.model import Document
 from reading_archive.sections import split_sections
 from reading_archive.store import iter_doc_paths, read_doc
@@ -85,6 +86,8 @@ class Index:
 
     @classmethod
     def open(cls, root: Path) -> Index:
+        if not (root / SENTINEL_NAME).is_file():
+            raise ArchiveRootMissing(f"{root}/{SENTINEL_NAME} sentinel not found")
         conn = sqlite3.connect(root / INDEX_NAME)
         conn.row_factory = sqlite3.Row
         conn.execute("pragma foreign_keys = on")
@@ -113,42 +116,53 @@ class Index:
             return False
         with self.conn:
             self._delete(doc.key)
-            self.conn.execute(
-                "insert into documents values (?,?,?,?,?,?,?,?,?,?)",
-                (doc.key, doc.source, doc.url, doc.title, doc.author, doc.published,
-                 doc.audience, doc.origin, rel, doc.content_sha256),
-            )
-            for ord_, sec in enumerate(split_sections(doc.body)):
-                cur = self.conn.execute(
-                    "insert into sections(doc_key, ord, heading) values (?,?,?)",
-                    (doc.key, ord_, sec.heading),
-                )
-                self.conn.execute(
-                    "insert into sections_fts(rowid, title, heading, text) values (?,?,?,?)",
-                    (cur.lastrowid, doc.title, sec.heading, sec.text),
-                )
+            self._insert(doc, path)
         return True
 
-    def reindex(self) -> int:
-        """Bring the index in line with ``docs/``: upsert every file, drop vanished keys.
+    def _insert(self, doc: Document, path: Path | None) -> None:
+        rel = str(path.relative_to(self.root)) if path is not None else None
+        self.conn.execute(
+            "insert into documents values (?,?,?,?,?,?,?,?,?,?)",
+            (doc.key, doc.source, doc.url, doc.title, doc.author, doc.published,
+             doc.audience, doc.origin, rel, doc.content_sha256),
+        )
+        for ord_, sec in enumerate(split_sections(doc.body)):
+            cur = self.conn.execute(
+                "insert into sections(doc_key, ord, heading) values (?,?,?)",
+                (doc.key, ord_, sec.heading),
+            )
+            self.conn.execute(
+                "insert into sections_fts(rowid, title, heading, text) values (?,?,?,?)",
+                (cur.lastrowid, doc.title, sec.heading, sec.text),
+            )
 
-        Two files carrying one key (only possible if something wrote around the index) are
-        recorded in :attr:`duplicates`; the later path wins in the index and neither is deleted.
+    def reindex(self) -> int:
+        """Rebuild the index from ``docs/`` from scratch, in one transaction.
+
+        A full rebuild (not a hash-skipping sync), so a change to the splitter, tokenizer or
+        schema always reaches the index. Unreadable files are collected in :attr:`errors` and
+        two files carrying one key in :attr:`duplicates` (the later path wins); neither stops
+        the run, and nothing on disk is deleted.
         """
-        seen: dict[str, Path] = {}
         self.duplicates: list[tuple[str, Path, Path]] = []
+        self.errors: list[tuple[Path, str]] = []
+        docs: dict[str, tuple[Document, Path]] = {}
         for p in iter_doc_paths(self.root):
-            doc = read_doc(p)
-            if doc.key in seen:
-                self.duplicates.append((doc.key, seen[doc.key], p))
-            seen[doc.key] = p
-            self.upsert(doc, p)
-        stale = [r[0] for r in self.conn.execute("select key from documents")
-                 if r[0] not in seen]
+            try:
+                doc = read_doc(p)
+            except (ValueError, KeyError, TypeError, OSError) as e:
+                self.errors.append((p, f"{type(e).__name__}: {e}"))
+                continue
+            if doc.key in docs:
+                self.duplicates.append((doc.key, docs[doc.key][1], p))
+            docs[doc.key] = (doc, p)
         with self.conn:
-            for key in stale:
-                self._delete(key)
-        return len(seen)
+            self.conn.execute("delete from sections_fts")
+            self.conn.execute("delete from sections")
+            self.conn.execute("delete from documents")
+            for doc, p in docs.values():
+                self._insert(doc, p)
+        return len(docs)
 
     # -- reads ----------------------------------------------------------------------------
 
@@ -179,7 +193,7 @@ class Index:
             where.append("d.published >= ?")
             params.append(after)
         if before:
-            where.append("d.published < ?")
+            where.append("d.published != '' and d.published < ?")
             params.append(before)
         w = BM25_WEIGHTS
         sql = f"""
@@ -195,7 +209,9 @@ class Index:
         match = build_match_query(query)
         try:
             rows = self.conn.execute(sql, [match, *params, limit]).fetchall()
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as e:
+            if any(w in str(e) for w in ("locked", "busy", "no such table", "disk")):
+                raise  # an operational failure, not a query-syntax problem
             # Broken FTS syntax (an unbalanced quote): fall back to plain words.
             plain = " OR ".join(f'"{t}"' for t in re.findall(r"\w+", query))
             if not plain:

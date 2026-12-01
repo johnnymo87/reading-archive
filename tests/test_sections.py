@@ -29,7 +29,7 @@ def test_long_sections_window_on_paragraphs() -> None:
 def test_single_giant_paragraph_is_hard_split() -> None:
     md = " ".join(["w"] * 1000)
     secs = split_sections(md, window_words=400)
-    assert [len(s.text.split()) for s in secs] == [400, 400, 200]
+    assert [len(s.text.split()) for s in secs] == [334, 334, 332]
 
 
 def test_empty_sections_dropped() -> None:

@@ -14,6 +14,13 @@ from reading_archive.status import source_status, sources
 from reading_archive.store import read_doc
 
 
+def _iso(value: str) -> str:
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {value!r}") from None
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ra", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -21,8 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("search", help="BM25-ranked section search")
     s.add_argument("query")
     s.add_argument("--source")
-    s.add_argument("--after", help="published on/after YYYY-MM-DD")
-    s.add_argument("--before", help="published before YYYY-MM-DD")
+    s.add_argument("--after", type=_iso, help="published on/after YYYY-MM-DD")
+    s.add_argument("--before", type=_iso, help="published before YYYY-MM-DD")
     s.add_argument("-n", type=int, default=10)
     s.add_argument("--json", action="store_true")
 
@@ -105,7 +112,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"indexed {n} documents")
             for key, a_, b in idx.duplicates:
                 print(f"DUPLICATE key {key}: {a_} and {b}", file=sys.stderr)
-            return 1 if idx.duplicates else 0
+            for path, err in idx.errors:
+                print(f"UNREADABLE {path}: {err}", file=sys.stderr)
+            return 1 if idx.duplicates or idx.errors else 0
     finally:
         idx.close()
     return 2

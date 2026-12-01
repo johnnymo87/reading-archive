@@ -41,13 +41,14 @@ def _windows(text: str, window_words: int) -> list[str]:
     cur_n = 0
     for para in paras:
         words = para.split()
-        while len(words) > window_words:  # a single giant paragraph: hard split
+        if len(words) > window_words:  # a single giant paragraph: split into even pieces
             if cur:
                 windows.append("\n\n".join(cur))
                 cur, cur_n = [], 0
-            windows.append(" ".join(words[:window_words]))
-            words = words[window_words:]
-        para = " ".join(words) if len(words) != len(para.split()) else para
+            pieces = -(-len(words) // window_words)
+            size = -(-len(words) // pieces)
+            windows += [" ".join(words[i : i + size]) for i in range(0, len(words), size)]
+            continue
         n = len(words)
         if cur and cur_n + n > window_words:
             windows.append("\n\n".join(cur))

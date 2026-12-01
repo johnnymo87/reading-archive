@@ -48,13 +48,16 @@ def parse(text: str) -> Document:
     if not text.startswith("---\n"):
         raise ValueError("missing front matter")
     end = text.index("\n---\n", 4)
-    meta: dict[str, str] = {}
+    meta: dict[str, object] = {}
     for line in text[4:end].splitlines():
         name, _, value = line.partition(": ")
         meta[name] = json.loads(value)
+    for name in FIELDS:
+        if not isinstance(meta.get(name), str):
+            raise ValueError(f"front matter field {name!r} missing or not a string")
     body = text[end + len("\n---\n") :]
     body = body[1:] if body.startswith("\n") else body
-    return Document(**{name: meta[name] for name in FIELDS}, body=body)
+    return Document(**{name: str(meta[name]) for name in FIELDS}, body=body)
 
 
 def read_doc(path: Path) -> Document:
@@ -92,34 +95,50 @@ def write_doc(
     bulk callers go through :func:`reading_archive.archive.save`, which asks the index instead).
     A retitled/redated document is moved, not duplicated.
     """
-    target = doc_path(root, doc)
-    if existing is not None and existing.exists():
+    if existing is not None and _key_of(existing) == doc.key:
         old: Path | None = existing
-    else:
+    else:  # a stale index entry may point at a file that now holds another document
         old = find_by_key(root, doc.source, doc.key) if search else None
-    if old is not None:
-        try:
-            if read_doc(old).content_sha256 == doc.content_sha256 and old == target:
-                return target, False
-        except (ValueError, KeyError, json.JSONDecodeError):
-            pass
-    if target.exists() and target != old:
-        # A different document already owns this filename (same date + title): disambiguate.
-        try:
-            if read_doc(target).key != doc.key:
-                target = target.with_name(f"{target.stem}-{_short(doc.key)}.md")
-        except (ValueError, KeyError, json.JSONDecodeError):
-            pass
+    target = doc_path(root, doc)
+    if target != old and target.exists() and _key_of(target) != doc.key:
+        # Another (or unreadable) file owns this name (same date + title): never overwrite it.
+        target = target.with_name(f"{target.stem}-{_short(doc.key)}.md")
+    if old is not None and old == target and _sha_of(old) == doc.content_sha256:
+        return target, False
     _atomic_write(target, render(doc))
     if old is not None and old != target:
         old.unlink(missing_ok=True)
     return target, True
 
 
+_PARSE_ERRORS = (ValueError, KeyError, TypeError, json.JSONDecodeError, OSError)
+
+
+def _key_of(path: Path) -> str | None:
+    try:
+        return read_doc(path).key
+    except _PARSE_ERRORS:
+        return None
+
+
+def _sha_of(path: Path) -> str | None:
+    try:
+        return read_doc(path).content_sha256
+    except _PARSE_ERRORS:
+        return None
+
+
 def iter_docs(root: Path) -> Iterator[Document]:
-    for p in sorted((root / "docs").rglob("*.md")):
+    for p in iter_doc_paths(root):
         yield read_doc(p)
 
 
+_DOC_REL = re.compile(r"[a-z0-9-]+/(\d{4}|undated)/[^/]+\.md")
+
+
 def iter_doc_paths(root: Path) -> Iterator[Path]:
-    yield from sorted((root / "docs").rglob("*.md"))
+    """Document files only: ``docs/<source>/<YYYY|undated>/*.md`` (not a README, not .git)."""
+    base = root / "docs"
+    for p in sorted(base.rglob("*.md")):
+        if _DOC_REL.fullmatch(p.relative_to(base).as_posix()):
+            yield p
