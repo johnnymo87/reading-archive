@@ -101,7 +101,7 @@ class Index:
     def open(cls, root: Path) -> Index:
         if not (root / SENTINEL_NAME).is_file():
             raise ArchiveRootMissing(f"{root}/{SENTINEL_NAME} sentinel not found")
-        conn = sqlite3.connect(root / INDEX_NAME)
+        conn = sqlite3.connect(root / INDEX_NAME, timeout=60)
         conn.row_factory = sqlite3.Row
         conn.execute("pragma foreign_keys = on")
         conn.execute("pragma journal_mode = wal")

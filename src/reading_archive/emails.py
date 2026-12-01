@@ -260,7 +260,7 @@ def ingest(
 ) -> IngestReport:
     """``items`` yields ``(id, load)``; ``load()`` returns ``(raw_bytes, route_tag)``.
     Already-seen ids are skipped without calling the loader unless ``reprocess``."""
-    conn = sqlite3.connect(root / "state.sqlite3")
+    conn = sqlite3.connect(root / "state.sqlite3", timeout=60)
     conn.executescript(_SCHEMA)
     seen = {r[0] for r in conn.execute("select id from email_seen where origin=?", (origin,))}
     report = IngestReport(origin)

@@ -193,7 +193,7 @@ create table if not exists sitemap_slugs (
 
 
 def _state(root: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(root / "state.sqlite3")
+    conn = sqlite3.connect(root / "state.sqlite3", timeout=60)
     conn.executescript(_STATE_SCHEMA)
     return conn
 
