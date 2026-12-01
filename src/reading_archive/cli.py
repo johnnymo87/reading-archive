@@ -7,7 +7,9 @@ import json
 import sys
 import textwrap
 from datetime import date
+from pathlib import Path
 
+from reading_archive.check import record_sync_ok
 from reading_archive.config import ArchiveRootMissing, archive_root
 from reading_archive.index import Index
 from reading_archive.status import source_status, sources
@@ -41,6 +43,15 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("status", help="per-source coverage and gaps")
     st.add_argument("--source")
     st.add_argument("--json", action="store_true")
+    st.add_argument("--check", action="store_true",
+                    help="print only problems due for an alert (new, or a still-open condition "
+                    "last reported 3+ days ago) and exit 1 if there are any; with --json, "
+                    "[{id, text}]. Marks nothing as reported")
+    st.add_argument("--ack", nargs="+", metavar="ID",
+                    help="record problem ids as reported (after the alert was delivered)")
+
+    b = sub.add_parser("backup", help="commit docs/ and push it to its git remote")
+    b.add_argument("--no-push", action="store_true")
 
     sub.add_parser("reindex", help="rebuild index.sqlite3 from docs/")
     sub.add_parser("rederive", help="re-derive Substack docs from raw API JSON (after a "
@@ -86,7 +97,35 @@ def _show(idx: Index, a: argparse.Namespace) -> int:
     return 0
 
 
+def _check(idx: Index, *, json_out: bool) -> int:
+    from datetime import UTC, datetime
+
+    from reading_archive.check import due, find_problems
+
+    now = datetime.now(UTC)
+    problems = find_problems(idx, now=now)
+    todo = due(idx.root, problems, now=now)
+    if json_out:
+        print(json.dumps([{"id": p.id, "text": p.text} for p in todo]))
+    else:
+        for p in todo:
+            print(p.text)
+    quiet = len(problems) - len(todo)
+    if quiet:
+        print(f"({quiet} known problem(s) not re-reported; see `ra status`)", file=sys.stderr)
+    return 1 if todo else 0
+
+
 def _status(idx: Index, a: argparse.Namespace) -> int:
+    if a.ack:
+        from datetime import UTC, datetime
+
+        from reading_archive.check import acknowledge
+
+        acknowledge(idx.root, a.ack, now=datetime.now(UTC))
+        return 0
+    if a.check:
+        return _check(idx, json_out=a.json)
     today = date.today()
     names = [a.source] if a.source else sources(idx)
     stats = [source_status(idx, n, today=today) for n in names]
@@ -143,6 +182,8 @@ def _sync_locked(idx: Index, a: argparse.Namespace, wanted: set[str]) -> int:
               f"{r.errors} errors{', STOPPED EARLY (blocked)' if r.rate_limited else ''}")
         if r.errors or r.rate_limited:
             rc = 1
+        else:
+            record_sync_ok(idx.root, src.name)
     if not wanted or "email" in wanted:
         rc = max(rc, _sync_email(idx, a))
     return rc
@@ -167,6 +208,8 @@ def _sync_email(idx: Index, a: argparse.Namespace) -> int:
             aws_access_key_id=creds["access_key_id"],
             aws_secret_access_key=creds["secret_access_key"], region_name="auto")
         origins.append(("r2", emails.r2_items(client)))
+    listing_ok = creds is not None
+    item_errors = 0
     for origin, items in origins:
         try:
             r = emails.ingest(idx.root, idx, origin, items, log=log,  # type: ignore[arg-type]
@@ -174,12 +217,18 @@ def _sync_email(idx: Index, a: argparse.Namespace) -> int:
         except Exception as e:  # listing failure etc.
             print(f"email/{origin}: FAILED: {type(e).__name__}: {e}", file=sys.stderr)
             rc = 1
+            listing_ok = False
             continue
         skipped = ", ".join(f"{k}: {v}" for k, v in sorted(r.skipped.items()))
         print(f"email/{origin}: {r.seen} new, {r.archived} archived, {r.unchanged} unchanged, "
               f"{r.errors} errors{'; skipped ' + skipped if skipped else ''}")
         if r.errors:
             rc = 1
+            item_errors += r.errors
+    if listing_ok:
+        record_sync_ok(idx.root, "email")
+        if not item_errors:
+            record_sync_ok(idx.root, "email-items")
     return rc
 
 
@@ -190,6 +239,16 @@ def main(argv: list[str] | None = None) -> int:
     except ArchiveRootMissing as e:
         print(f"ra: {e}", file=sys.stderr)
         return 2
+    try:
+        return _run(a, root)
+    except Exception:  # exit 1 means "ran, found problems"; a crash must be distinguishable
+        import traceback
+
+        traceback.print_exc()
+        return 3
+
+
+def _run(a: argparse.Namespace, root: Path) -> int:
     idx = Index.open(root)
     try:
         if a.cmd == "search":
@@ -207,6 +266,13 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.cmd == "sync":
             return _sync(idx, a)
+        if a.cmd == "backup":
+            from reading_archive.backup import backup
+
+            rc = backup(idx.root, push=not a.no_push)
+            if rc == 0 and not a.no_push:
+                record_sync_ok(idx.root, "backup")
+            return rc
         if a.cmd == "reindex":
             n = idx.reindex()
             print(f"indexed {n} documents")

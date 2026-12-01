@@ -31,8 +31,11 @@ def archive_root() -> Path:
 
 R2_SECRET_FILES = {
     "account_id": ("RA_R2_ACCOUNT_ID", "/run/secrets/r2_account_id"),
-    "access_key_id": ("RA_R2_ACCESS_KEY_ID", "{root}/secrets/r2ro_access_key_id"),
-    "secret_access_key": ("RA_R2_SECRET_ACCESS_KEY", "{root}/secrets/r2ro_secret_access_key"),
+    # sops-nix secrets (workstation hosts/devbox/configuration.nix), owner dev.
+    "access_key_id": ("RA_R2_ACCESS_KEY_ID",
+                      "/run/secrets/reading_archive_r2ro_access_key_id"),
+    "secret_access_key": ("RA_R2_SECRET_ACCESS_KEY",
+                          "/run/secrets/reading_archive_r2ro_secret_access_key"),
 }
 
 
