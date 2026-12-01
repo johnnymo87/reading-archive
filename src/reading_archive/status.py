@@ -65,9 +65,23 @@ def _substack_notes(idx: Index, source: str) -> list[str]:
     rec = reconcile(idx.root, src)
     if not rec.sitemap_counts:
         return ["sitemap never fetched: run `ra sync`"]
+    not_kept = ""
+    if src.paid_since:
+        import sqlite3
+
+        conn = sqlite3.connect(idx.root / "state.sqlite3", timeout=60)
+        keys = [r[0] for r in conn.execute(
+            "select post_key from substack_fetch where source=? and status='paywalled' "
+            "and post_key is not null", (source,))]
+        conn.close()
+        have = {r[0] for r in idx.conn.execute(
+            "select key from documents where source=?", (source,))}
+        n = sum(1 for k in keys if k not in have)
+        if n:
+            not_kept = f" ({n} published before {src.paid_since}, not kept)"
     notes = [f"sitemap {rec.expected} (as of {rec.last_sitemap_at}): {rec.ok} archived, "
-             f"{rec.paywalled} paywalled, {len(rec.gone)} gone, {len(rec.missing)} failing, "
-             f"{rec.unattempted} not yet fetched"]
+             f"{rec.paywalled} paywalled{not_kept}, {len(rec.gone)} gone, "
+             f"{len(rec.missing)} failing, {rec.unattempted} not yet fetched"]
     if rec.missing:
         notes.append("MISSING: " + ", ".join(rec.missing[:8]) + (" …" if len(rec.missing) > 8 else ""))
     if rec.given_up:
