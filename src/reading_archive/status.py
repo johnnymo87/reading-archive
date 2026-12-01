@@ -66,7 +66,9 @@ def _substack_notes(idx: Index, source: str) -> list[str]:
         notes.append("MISSING: " + ", ".join(rec.missing[:8]) + (" …" if len(rec.missing) > 8 else ""))
     if rec.given_up:
         notes.append(f"GAVE UP after retries: {', '.join(rec.given_up[:8])}")
-    if rec.shrank:
+    if rec.dropped:
+        notes.append(f"DROPPED from sitemap: {', '.join(rec.dropped[:8])}")
+    elif rec.shrank:
         notes.append(f"SITEMAP SHRANK: {rec.sitemap_counts[-2]} -> {rec.sitemap_counts[-1]}")
     return notes
 

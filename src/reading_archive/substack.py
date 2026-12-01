@@ -14,7 +14,10 @@ Why this shape (see the design doc, "Why this exists"):
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import os
 import re
 import sqlite3
 import time
@@ -35,6 +38,9 @@ USER_AGENT = "reading-archive/0.1 (personal archive; +https://github.com/johnnym
 REQUEST_INTERVAL_S = 1.0
 MAX_ATTEMPTS = 3
 RATE_LIMIT_BACKOFF_S = (30.0, 120.0)
+# Consecutive transient failures (5xx, 403, network) before a run stops *without* charging the
+# remaining slugs an attempt: an outage must not exhaust every slug's retry budget.
+CIRCUIT_BREAKER = 5
 
 
 @dataclass(frozen=True)
@@ -79,19 +85,31 @@ def default_http() -> Http:
 _SLUG = re.compile(r"/p/([^/?#]+)/?$")
 
 
+_NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+
+
+def parse_sitemap_entries(xml: str) -> dict[str, str]:
+    """``slug -> lastmod`` (``""`` when absent), in sitemap order. Raises ``ValueError`` on
+    something that is not a sitemap (e.g. an HTML challenge page served with 200)."""
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError as e:
+        raise ValueError(f"not a sitemap: {e}") from None
+    out: dict[str, str] = {}
+    for url in root.iter(f"{_NS}url"):
+        m = _SLUG.search((url.findtext(f"{_NS}loc") or "").strip())
+        if m and m.group(1) not in out:
+            out[m.group(1)] = (url.findtext(f"{_NS}lastmod") or "").strip()
+    return out
+
+
 def parse_sitemap(xml: str) -> list[str]:
-    root = ElementTree.fromstring(xml)
-    slugs: list[str] = []
-    for loc in root.iter("{http://www.sitemaps.org/schemas/sitemap/0.9}loc"):
-        m = _SLUG.search((loc.text or "").strip())
-        if m and m.group(1) not in slugs:
-            slugs.append(m.group(1))
-    return slugs
+    return list(parse_sitemap_entries(xml))
 
 
 _CHROME_CLASSES = (
     "subscription-widget-wrap", "subscribe-widget", "button-wrapper", "share-dialog",
-    "captioned-button-wrap", "footnote-anchor", "image-link-expand", "post-ufi",
+    "captioned-button-wrap", "image-link-expand", "post-ufi",
 )
 
 
@@ -102,7 +120,25 @@ def html_to_markdown(html: str) -> str:
             el.decompose()
     for el in soup.find_all(["img", "svg", "script", "style", "source", "picture"]):
         el.decompose()
-    md = markdownify(str(soup), heading_style="ATX", bullets="-")
+    # Footnotes: inline anchor -> [^N]; footnote body -> "[^N]: text" (ACX uses many).
+    for a in soup.select("a.footnote-anchor"):
+        a.replace_with(f"[^{a.get_text(strip=True)}]")
+    for fn in soup.select("div.footnote"):
+        num = fn.select_one("a.footnote-number")
+        label = num.get_text(strip=True) if num else "?"
+        if num:
+            num.decompose()
+        content = fn.select_one(".footnote-content") or fn
+        fn.replace_with(soup.new_string(f"\n\n[^{label}]: {content.get_text(' ', strip=True)}\n\n"))
+    # Embeds (YouTube, Polymarket, tweets...) would otherwise vanish without a trace.
+    for el in soup.select("[data-component-name$='ToDOM']"):
+        attrs = el.get("data-attrs") or ""
+        m = re.search(r'"(?:url|src|href)"\s*:\s*"([^"]+)"', attrs)
+        name = el["data-component-name"].removesuffix("ToDOM")
+        if not el.get_text(strip=True):
+            el.replace_with(f"[embed: {name}{' ' + m.group(1) if m else ''}]")
+    md = markdownify(str(soup), heading_style="ATX", bullets="-", escape_underscores=False,
+                     escape_asterisks=False, sup_symbol="^")
     md = re.sub(r"\n{3,}", "\n\n", md)
     return md.strip() + "\n"
 
@@ -140,6 +176,14 @@ create table if not exists substack_fetch (
 );
 create table if not exists sitemap_runs (
   source text not null, fetched_at text not null, count integer not null
+);
+-- The slug *set* of each source's latest sitemap, so reconciliation is set-based: a rename plus
+-- an addition cannot hide a missing post the way a count comparison can.
+create table if not exists sitemap_slugs (
+  source text not null, slug text not null, lastmod text not null default '',
+  listed integer not null,          -- 1 = in the latest sitemap, 0 = dropped from it
+  first_seen text not null, last_seen text not null,
+  primary key (source, slug)
 );
 """
 
@@ -192,6 +236,53 @@ def _todo(conn: sqlite3.Connection, src: str, slugs: list[str]) -> list[str]:
     return [s for s in slugs if s not in done]
 
 
+class SyncLocked(RuntimeError):
+    pass
+
+
+@contextlib.contextmanager
+def sync_lock(root: Path):
+    """One ``ra sync`` at a time per archive (a timer firing mid-backfill would double the
+    request rate and race on tmp files)."""
+    fh = (root / ".sync.lock").open("w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        raise SyncLocked("another `ra sync` is running") from None
+    try:
+        yield
+    finally:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+
+def _store_sitemap(conn: sqlite3.Connection, src: str, entries: dict[str, str]) -> None:
+    now = _now()
+    with conn:
+        conn.execute("insert into sitemap_runs values (?,?,?)", (src, now, len(entries)))
+        conn.execute("update sitemap_slugs set listed=0 where source=?", (src,))
+        conn.executemany(
+            """insert into sitemap_slugs(source, slug, lastmod, listed, first_seen, last_seen)
+               values (?,?,?,1,?,?)
+               on conflict(source, slug) do update set lastmod=excluded.lastmod, listed=1,
+                 last_seen=excluded.last_seen""",
+            [(src, slug, lm, now, now) for slug, lm in entries.items()],
+        )
+
+
+def _has_body(idx: Index, key: str) -> bool:
+    path = idx.path_for(key)
+    if path is None or not path.exists():
+        return False
+    from reading_archive.store import read_doc
+
+    try:
+        return bool(read_doc(path).body.strip())
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
 def sync_source(
     root: Path,
     idx: Index,
@@ -208,16 +299,22 @@ def sync_source(
     sm = http(f"{src.base_url}/sitemap.xml")
     if sm.status != 200 or not sm.text:
         raise RuntimeError(f"{src.name}: sitemap fetch failed (HTTP {sm.status})")
-    slugs = parse_sitemap(sm.text)
+    try:
+        entries = parse_sitemap_entries(sm.text)
+    except ValueError as e:
+        raise RuntimeError(f"{src.name}: sitemap unparseable: {e}") from None
+    if not entries:
+        raise RuntimeError(f"{src.name}: sitemap lists no posts")
+    slugs = list(entries)
     report.sitemap_count = len(slugs)
-    with conn:
-        conn.execute("insert into sitemap_runs values (?,?,?)", (src.name, _now(), len(slugs)))
+    _store_sitemap(conn, src.name, entries)
 
     raw_dir = root / "raw" / "substack" / src.name
     raw_dir.mkdir(parents=True, exist_ok=True)
     todo = _todo(conn, src.name, slugs)
     if limit is not None:
         todo = todo[:limit]
+    transient_streak = 0
     for n, slug in enumerate(todo):
         if n:
             sleep(REQUEST_INTERVAL_S)
@@ -235,11 +332,21 @@ def sync_source(
         if res.status == 404:
             _record(conn, src.name, slug, "gone", error="HTTP 404")
             report.gone += 1
+            transient_streak = 0
             continue
         if res.status != 200 or not res.text:
+            transient_streak += 1
+            if transient_streak >= CIRCUIT_BREAKER:
+                report.errors += 1
+                report.rate_limited = True  # treat like a block: stop, charge nothing more
+                log(f"{src.name}: {transient_streak} consecutive failures "
+                    f"(last HTTP {res.status}); stopping this run")
+                break
             _record(conn, src.name, slug, "error", error=f"HTTP {res.status}: {res.text or ''}"[:300])
             report.errors += 1
+            sleep(REQUEST_INTERVAL_S * 2**transient_streak)
             continue
+        transient_streak = 0
         try:
             post = json.loads(res.text)
             doc = post_to_document(src, post)
@@ -247,11 +354,16 @@ def sync_source(
             _record(conn, src.name, slug, "error", error=f"parse: {type(e).__name__}: {e}"[:300])
             report.errors += 1
             continue
-        tmp = raw_dir / f"{post['id']}.json.tmp"
+        tmp = raw_dir / f"{post['id']}.json.tmp.{os.getpid()}"
         tmp.write_text(res.text, encoding="utf-8")
         tmp.replace(raw_dir / f"{post['id']}.json")
-        _, changed = save(idx, doc)
         paywalled = not doc.body
+        if paywalled and _has_body(idx, doc.key):
+            # The paid text already arrived another way (email, T3): an anonymous API fetch
+            # returns an empty body and must never overwrite it.
+            changed = False
+        else:
+            _, changed = save(idx, doc)
         _record(conn, src.name, slug, "paywalled" if paywalled else "ok", key=doc.key)
         report.fetched += 1
         report.changed += int(changed)
@@ -262,33 +374,43 @@ def sync_source(
     return report
 
 
+def retry_failed(root: Path, src: SubstackSource) -> int:
+    """Give every ``error`` slug a fresh retry budget. Returns how many were reset."""
+    conn = _state(root)
+    with conn:
+        n = conn.execute(
+            "update substack_fetch set attempts=0 where source=? and status='error'", (src.name,)
+        ).rowcount
+    conn.close()
+    return n
+
+
 # -- reconciliation -----------------------------------------------------------------------
 
 
 @dataclass
 class Reconciliation:
     source: str
-    expected: int = 0
+    expected: int = 0  # slugs in the latest sitemap
     ok: int = 0
     paywalled: int = 0
     gone: list[str] = field(default_factory=list)
-    missing: list[str] = field(default_factory=list)  # in the last sitemap, not archived
+    missing: list[str] = field(default_factory=list)  # listed now, not archived (any reason)
     given_up: list[str] = field(default_factory=list)  # missing and out of attempts
-    unattempted: int = 0  # sitemap slugs with no fetch record at all (e.g. after --limit)
+    unattempted: int = 0  # listed now, never fetched (e.g. after --limit)
+    dropped: list[str] = field(default_factory=list)  # listed before, not in the latest sitemap
     sitemap_counts: list[int] = field(default_factory=list)
     last_sitemap_at: str | None = None
 
     @property
     def shrank(self) -> bool:
-        return len(self.sitemap_counts) >= 2 and self.sitemap_counts[-1] < self.sitemap_counts[-2]
+        return bool(self.dropped) or (
+            len(self.sitemap_counts) >= 2 and self.sitemap_counts[-1] < self.sitemap_counts[-2]
+        )
 
 
 def reconcile(root: Path, src: SubstackSource) -> Reconciliation:
-    """Compare what the last sitemap promised with what is archived.
-
-    The slug list itself is not stored, so "expected" is the set of slugs the state table has
-    seen; a slug never attempted (e.g. a ``--limit`` run) also counts as missing.
-    """
+    """Set-based: the latest sitemap's slugs versus fetch outcomes."""
     conn = _state(root)
     rec = Reconciliation(src.name)
     runs = conn.execute(
@@ -297,21 +419,28 @@ def reconcile(root: Path, src: SubstackSource) -> Reconciliation:
     rec.sitemap_counts = [r[0] for r in runs]
     rec.last_sitemap_at = runs[-1][1] if runs else None
     rows = conn.execute(
-        "select slug, status, attempts from substack_fetch where source=?", (src.name,)
+        """select s.slug, s.listed, f.status, coalesce(f.attempts, 0)
+           from sitemap_slugs s left join substack_fetch f
+             on f.source = s.source and f.slug = s.slug
+           where s.source = ? order by s.first_seen, s.slug""",
+        (src.name,),
     ).fetchall()
     conn.close()
-    for slug, status, attempts in rows:
+    for slug, listed, status, attempts in rows:
+        if not listed:
+            rec.dropped.append(slug)
+            continue
+        rec.expected += 1
         if status == "ok":
             rec.ok += 1
         elif status == "paywalled":
             rec.paywalled += 1
         elif status == "gone":
             rec.gone.append(slug)
+        elif status is None:
+            rec.unattempted += 1
         else:
             rec.missing.append(slug)
             if attempts >= MAX_ATTEMPTS:
                 rec.given_up.append(slug)
-    seen = rec.ok + rec.paywalled + len(rec.gone) + len(rec.missing)
-    rec.expected = rec.sitemap_counts[-1] if rec.sitemap_counts else seen
-    rec.unattempted = max(0, rec.expected - seen)
     return rec

@@ -112,7 +112,15 @@ Faithful read of the cleaned body via a `SubstackAdapter` entry for `astralcodex
 ### D4. Archive sources (adapters)
 
 1. **`substack`** (Zvi, ACX): sitemap → `/api/v1/posts/<slug>` for unseen slugs at ≤1 req/s,
-   backoff on 429, resumable; `paywalled` when `body_html` is empty. No edit-refresh pass.
+   backoff on 429, a circuit breaker after 5 consecutive transient failures (charges no more
+   attempts), resumable; `paywalled` when `body_html` is empty, and a paywalled API fetch never
+   overwrites a body that arrived by email. Reconciliation is set-based (latest sitemap slug set
+   vs fetch outcomes; slugs dropped from the sitemap are reported). Link targets are kept in
+   `docs/` but not indexed. Edit refresh via sitemap `<lastmod>` is a follow-up bead.
+   **Acceptance is multi-query, not one-query:** lexical BM25 cannot match words a passage
+   does not contain ("cold", "emailed" are absent from AI #185's iLands section), so the
+   search skill's 2-3 reworded queries are the contract; e.g. "AI agent emailed people token
+   budget" ranks it first.
 2. **`r2-email`** (Levine, Yglesias, ACX): classify by the worker's stored `route_tag` object
    metadata (no second classifier). A paywalled Substack document is filled from email only if
    the email passes the D3 paywall check. my-podcasts `AGENTS.md` gets a note that

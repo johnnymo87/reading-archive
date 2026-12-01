@@ -171,3 +171,12 @@ def test_index_open_requires_sentinel(tmp_path: Path) -> None:
 
     with pytest.raises(ArchiveRootMissing):
         Index.open(tmp_path)
+
+
+def test_link_targets_are_not_indexed(root: Path) -> None:
+    from reading_archive.index import searchable_text
+
+    assert searchable_text("see [this](https://x.com/how-a-cold-email-works) and https://y.org/cold") == "see [this] and  "
+    idx = _index(root)
+    idx.upsert(make_doc(body="read [here](https://lesswrong.com/how-a-cold-email-works)"))
+    assert idx.search("cold") == []

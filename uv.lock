@@ -161,6 +161,7 @@ name = "reading-archive"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "beautifulsoup4" },
     { name = "httpx" },
     { name = "markdownify" },
 ]
@@ -172,6 +173,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "beautifulsoup4", specifier = ">=4.15.0" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "markdownify", specifier = ">=1.2.4" },
 ]

@@ -167,3 +167,88 @@ def test_sitemap_failure_raises(root: Path) -> None:
 
 def test_known_sources() -> None:
     assert {s.name for s in SOURCES} == {"zvi", "acx"}
+
+
+def _sm(*slugs: str) -> FetchResult:
+    urls = "".join(f"<url><loc>https://thezvi.substack.com/p/{s}</loc></url>" for s in slugs)
+    return FetchResult(200, f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>')
+
+
+def test_reconcile_is_set_based(root: Path) -> None:
+    responses = {api(s): ok_json(post(s, i, body="<p>x</p>")) for i, s in enumerate("abc")}
+    http = FakeHttp({**responses, "https://thezvi.substack.com/sitemap.xml": _sm("a", "b", "c")})
+    idx = Index.open(root)
+    sync_source(root, idx, SRC, http=http, sleep=lambda s: None)
+    # b renamed to b2 (unfetched), c removed, d new: a count comparison would see 3 == 3.
+    http.responses["https://thezvi.substack.com/sitemap.xml"] = _sm("a", "b2", "d")
+    sync_source(root, idx, SRC, http=http, sleep=lambda s: None, limit=0)
+    rec = reconcile(root, SRC)
+    assert rec.expected == 3 and rec.ok == 1 and rec.unattempted == 2
+    assert sorted(rec.dropped) == ["b", "c"] and rec.shrank
+
+
+def test_paywalled_fetch_never_clobbers_existing_body(root: Path) -> None:
+    from reading_archive.archive import save
+
+    idx = Index.open(root)
+    full = post_to_document(SRC, post("p", 7, audience="only_paid", body="<p>email text</p>"))
+    save(idx, full)
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("p"),
+                     api("p"): ok_json(post("p", 7, audience="only_paid"))})
+    sync_source(root, idx, SRC, http=http, sleep=lambda s: None)
+    assert len(idx.search("email text")) == 1
+
+
+def test_circuit_breaker_stops_without_charging_everyone(root: Path) -> None:
+    slugs = [f"s{i}" for i in range(10)]
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm(*slugs),
+                     **{api(s): FetchResult(503, None) for s in slugs}})
+    r = sync_source(root, Index.open(root), SRC, http=http, sleep=lambda s: None)
+    assert r.rate_limited
+    assert len([c for c in http.calls if "/api/" in c]) == 5
+    rec = reconcile(root, SRC)
+    assert len(rec.missing) == 4 and rec.unattempted == 6
+
+
+def test_retry_failed_resets_budget(root: Path) -> None:
+    from reading_archive.substack import retry_failed
+
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("a"),
+                     api("a"): FetchResult(500, None)})
+    idx = Index.open(root)
+    for _ in range(4):
+        sync_source(root, idx, SRC, http=http, sleep=lambda s: None)
+    assert reconcile(root, SRC).given_up == ["a"]
+    assert retry_failed(root, SRC) == 1
+    http.responses[api("a")] = ok_json(post("a", 1, body="<p>x</p>"))
+    sync_source(root, idx, SRC, http=http, sleep=lambda s: None)
+    assert reconcile(root, SRC).ok == 1
+
+
+def test_html_sitemap_is_a_source_failure(root: Path) -> None:
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": FetchResult(200, "<html><body>challenge")})
+    with pytest.raises(RuntimeError, match="unparseable"):
+        sync_source(root, Index.open(root), SRC, http=http, sleep=lambda s: None)
+
+
+def test_sync_lock(root: Path) -> None:
+    from reading_archive.substack import SyncLocked, sync_lock
+
+    with sync_lock(root), pytest.raises(SyncLocked), sync_lock(root):
+        pass
+
+
+def test_footnotes_underscores_superscripts_embeds() -> None:
+    md = html_to_markdown(
+        '<p>Claim<a class="footnote-anchor" href="#footnote-1" id="footnote-anchor-1">1</a> by '
+        '@unusual_whales, n<sup>4</sup>.</p>'
+        '<div class="youtube-wrap" data-component-name="Youtube2ToDOM" '
+        'data-attrs=\'{"videoId":"x","url":"https://youtu.be/x"}\'></div>'
+        '<div class="footnote"><a class="footnote-number" href="#footnote-anchor-1">1</a>'
+        '<div class="footnote-content"><p>The source.</p></div></div>'
+    )
+    assert "Claim[^1]" in md
+    assert "[^1]: The source." in md
+    assert "@unusual_whales" in md
+    assert "n^4" in md
+    assert "[embed: Youtube2 https://youtu.be/x]" in md

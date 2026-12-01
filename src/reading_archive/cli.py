@@ -45,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     sy = sub.add_parser("sync", help="fetch new documents from sources")
     sy.add_argument("--source", action="append", help="repeatable; default: all")
     sy.add_argument("--limit", type=int, help="max posts to fetch per source this run")
+    sy.add_argument("--retry-failed", action="store_true",
+                    help="reset the retry budget of slugs that failed before")
     return p
 
 
@@ -105,10 +107,23 @@ def _sync(idx: Index, a: argparse.Namespace) -> int:
         print(f"unknown source(s): {sorted(wanted - known)}; known: {sorted(known)}",
               file=sys.stderr)
         return 2
+    try:
+        with substack.sync_lock(idx.root):
+            return _sync_locked(idx, a, wanted)
+    except substack.SyncLocked as e:
+        print(f"ra sync: {e}; not starting a second one", file=sys.stderr)
+        return 0
+
+
+def _sync_locked(idx: Index, a: argparse.Namespace, wanted: set[str]) -> int:
+    from reading_archive import substack
+
     rc = 0
     for src in substack.SOURCES:
         if wanted and src.name not in wanted:
             continue
+        if a.retry_failed:
+            print(f"{src.name}: reset {substack.retry_failed(idx.root, src)} failed slugs")
         try:
             r = substack.sync_source(idx.root, idx, src, limit=a.limit,
                                      log=lambda m: print(m, file=sys.stderr, flush=True))
@@ -118,7 +133,7 @@ def _sync(idx: Index, a: argparse.Namespace) -> int:
             continue
         print(f"{src.name}: sitemap {r.sitemap_count}, fetched {r.fetched} "
               f"({r.changed} changed, {r.paywalled} paywalled), {r.gone} gone, "
-              f"{r.errors} errors{', RATE LIMITED' if r.rate_limited else ''}")
+              f"{r.errors} errors{', STOPPED EARLY (blocked)' if r.rate_limited else ''}")
         if r.errors or r.rate_limited:
             rc = 1
     return rc
