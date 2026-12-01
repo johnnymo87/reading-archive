@@ -417,8 +417,9 @@ def sync_source(
 
 
 def _before_paid_since(src: SubstackSource, doc: Document) -> bool:
-    return (src.paid_since is not None and not doc.body and doc.audience != "everyone"
-            and doc.published < src.paid_since)
+    return (src.paid_since is not None and not doc.body
+            and doc.audience in ("only_paid", "founding")
+            and bool(doc.published) and doc.published < src.paid_since)
 
 
 def _save_api_doc(idx: Index, doc: Document, src: SubstackSource) -> bool:

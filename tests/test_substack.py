@@ -320,6 +320,15 @@ def test_paid_posts_before_paid_since_are_not_kept(root: Path) -> None:
     assert not stale.exists()
     rec = reconcile(root, src)
     assert (rec.ok, rec.paywalled, rec.missing, rec.unattempted) == (1, 2, [], 0)
+    from reading_archive import status
+    monkey_sources = (src,)
+    import reading_archive.substack as sub
+    orig, sub.SOURCES = sub.SOURCES, monkey_sources
+    try:
+        assert "2 paywalled (1 published before 2026-09-11, not kept)" in \
+            status._substack_notes(idx, "zvi")[0]
+    finally:
+        sub.SOURCES = orig
     # nothing re-fetches it, and rederive does not resurrect it
     http.calls.clear()
     sync_source(root, idx, src, http=http, sleep=lambda s: None)
