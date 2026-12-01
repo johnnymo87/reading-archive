@@ -1,6 +1,6 @@
 ---
 name: operating-reading-archive
-description: Use when a reading-archive Telegram alert arrives, the scheduled sync (`reading-archive-sync` user timer on devbox) fails, `ra status` shows MISSING/GAP/DROPPED/GAVE UP lines, a parser change needs to reach existing documents, a new Substack source is to be added, or the archive's data or credentials need recovering.
+description: Use when a reading-archive alert arrives ("reading-archive (devbox): ..." or "reading-archive needs attention"), the scheduled sync (`reading-archive-sync` user timer on devbox) fails, `ra status` shows MISSING/GAP/DROPPED/GAVE UP lines, a parser change needs to reach existing documents, a new Substack source is to be added, or the archive's data or credentials need recovering.
 ---
 
 # Operating the Reading Archive
@@ -12,7 +12,8 @@ $RA status                      # coverage per source; check the summary counts 
 $RA sync [--source zvi|acx|yglesias|email] [--limit N] [--retry-failed] [--reprocess-email]
 $RA rederive                    # rebuild Substack docs from raw/ JSON with current parser (offline)
 $RA reindex                     # rebuild index.sqlite3 from docs/ (full rebuild)
-$RA status --check              # problems due for an alert; exit 1 if any (records them as reported)
+$RA status --check [--json]     # problems due for an alert; exit 1 if any (marks nothing)
+$RA status --ack ID...          # mark problems reported (the timer does this after delivery)
 $RA backup [--no-push]          # commit docs/ and push it to johnnymo87/reading-archive-docs
 ```
 
@@ -24,9 +25,16 @@ $RA backup [--no-push]          # commit docs/ and push it to johnnymo87/reading
 to main and `git pull` there is the deploy**. Each run:
 
 1. `ra sync`. Exit 0 or 1 is normal (1 = some source had errors, which `--check` reports once
-   they matter); anything else (a crash, a missing sentinel) alerts at once with the output tail.
-2. `ra backup` (a push failure alerts; the next run retries the push).
-3. `ra status --check`: whatever it prints is sent to Telegram (pigeon `/alert`).
+   they matter); 2 (refused) or 3 (crashed) alerts at once with the output tail.
+2. `ra backup`. A failing push is not alerted here; `--check` reports `backup: docs/ has not
+   been pushed` after 3 days.
+3. `ra status --check --json`: the due problems become one pigeon alert, and only once pigeon
+   accepted it does the job run `ra status --ack <ids>`. A missing sentinel alerts and stops
+   the run; a killed run or an undelivered alert fails the unit, whose `OnFailure` sends one
+   more alert.
+
+`ra status --check` by hand is safe: it marks nothing as reported. Don't `--ack` by hand
+unless you have dealt with the problem.
 
 ```bash
 systemctl --user list-timers reading-archive-sync.timer
@@ -37,8 +45,10 @@ systemctl --user start reading-archive-sync      # run now
 `--check` reports **events** once (a slug given up, a slug dropped from a sitemap, a sitemap
 that shrank, a Levine gap that just closed) and **conditions** when first seen and then every
 3 days while they last (`stale:` newest doc older than 10 d for zvi/yglesias, 14 d for acx,
-21 d for levine; `syncstale:` no clean sync of a source for 3 days; `empty:`, `nositemap:`,
-`nosync:`). The state is the `check_alerts` table in `state.sqlite3`; a problem that clears is
+21 d for levine; `syncstale:` no clean run of a source for 3 days, where `email` is the
+listing, `email-items` per-message parse errors and `backup` the docs push; `empty:`,
+`nositemap:`, `nosync:`). Given-up and dropped slugs are one line per source, listing the
+first 8. The state is the `check_alerts` table in `state.sqlite3`; a problem that clears is
 forgotten, so it alerts again if it returns. `ra status` always shows everything.
 
 ## How data flows

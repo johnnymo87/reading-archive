@@ -13,7 +13,7 @@ any hole in it.
   `my-podcasts-ad4` in `~/projects/my-podcasts`' beads.
 - **Schedule:** user timer `reading-archive-sync` (05:00 and 21:00 ET; workstation
   `users/dev/reading-archive.nix`) runs `ra sync`, `ra backup`, `ra status --check` from this
-  checkout's `main`, alerting on Telegram. Merging to main and pulling here is the deploy.
+  checkout's `main`, sending pigeon alerts. Merging to main and pulling here is the deploy.
 - **Tests:** `uv run pytest -q`; CI runs the same on every PR.
 
 ## Skills

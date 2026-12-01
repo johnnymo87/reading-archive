@@ -152,9 +152,12 @@ Faithful read of the cleaned body via a `SubstackAdapter` entry for `astralcodex
 - `systemd.tmpfiles` for the root + sentinel; `projects.nix` registration; `docs/` git push.
 - *As built (T5):* tmpfiles creates the **directory only**, never the sentinel (a tmpfiles
   sentinel would be created on the root fs when `/persist` is unmounted, defeating it). The
-  job is `ra sync; ra backup; ra status --check` (workstation `users/dev/reading-archive.nix`),
-  not `&&`: a sync exit of 1 (per-source errors) is left to `--check`, which reports events
-  once and conditions every 3 days, so a persistent per-slug error cannot alert twice a day.
+  job is `ra sync; ra backup; ra status --check --json` (workstation
+  `users/dev/reading-archive.nix`), not `&&`: a sync exit of 1 (per-source errors) is left to
+  `--check`, which reports events once and conditions every 3 days, so a persistent per-slug
+  error cannot alert twice a day. Checking marks nothing; the job acknowledges ids
+  (`ra status --ack`) only after pigeon accepted the alert. Alerts go through pigeon `/alert`
+  (Slack on devbox, no longer Telegram).
   J2's read-only keys are sops secrets `reading_archive_r2ro_*`. `docs/` pushes to the private
   `johnnymo87/reading-archive-docs`. The search skill is system-wide (workstation), the
   operating skill stays repo-local.

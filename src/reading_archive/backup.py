@@ -29,6 +29,11 @@ def backup(root: Path, *, push: bool = True) -> int:
         print(f"ra backup: {docs} is not a git repository; one-time setup is in "
               "the operating-reading-archive skill", file=sys.stderr)
         return 2
+    # A concurrent sync leaves ``*.md.tmp`` files mid-write; never commit those.
+    ignore = docs / ".gitignore"
+    if "*.tmp" not in (ignore.read_text() if ignore.exists() else "").split():
+        with ignore.open("a") as f:
+            f.write("*.tmp\n")
     add = _git(docs, "add", "-A")
     if add.returncode:
         print(f"ra backup: git add failed: {add.stderr.strip()}", file=sys.stderr)
