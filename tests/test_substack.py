@@ -191,8 +191,10 @@ def test_paywalled_fetch_never_clobbers_existing_body(root: Path) -> None:
     from reading_archive.archive import save
 
     idx = Index.open(root)
+    from dataclasses import replace
+
     full = post_to_document(SRC, post("p", 7, audience="only_paid", body="<p>email text</p>"))
-    save(idx, full)
+    save(idx, replace(full, origin="email"))
     http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("p"),
                      api("p"): ok_json(post("p", 7, audience="only_paid"))})
     sync_source(root, idx, SRC, http=http, sleep=lambda s: None)
@@ -252,3 +254,45 @@ def test_footnotes_underscores_superscripts_embeds() -> None:
     assert "@unusual_whales" in md
     assert "n^4" in md
     assert "[embed: Youtube2 https://youtu.be/x]" in md
+
+
+def test_paid_preview_is_paywalled_not_ok(root: Path) -> None:
+    from reading_archive.substack import is_preview
+
+    teaser = post("t", 9, audience="only_paid", body="<p>" + "word " * 300 + "The order c</p>")
+    teaser["truncated_body_text"] = "word word"
+    teaser["wordcount"] = 1693
+    assert is_preview(teaser)
+    assert post_to_document(SRC, teaser).body == ""
+    short = post("s", 10, audience="only_paid", body="<p>" + "word " * 300 + "</p>")
+    short["wordcount"] = 1693
+    assert is_preview(short)
+    full = post("f", 11, audience="only_paid", body="<p>" + "word " * 1700 + "</p>")
+    full["wordcount"] = 1693
+    assert not is_preview(full)
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("t"), api("t"): ok_json(teaser)})
+    r = sync_source(root, Index.open(root), SRC, http=http, sleep=lambda s: None)
+    assert r.paywalled == 1
+
+
+def test_real_tables_survive_empty_layout_tables_do_not() -> None:
+    md = html_to_markdown("<table><tr><td></td></tr></table><table><tr><th>A</th></tr>"
+                          "<tr><td>1</td></tr></table>")
+    assert "| A |" in md and "| --- |" in md and md.count("|") == 6
+
+
+def test_rederive_from_raw(root: Path) -> None:
+    from reading_archive.substack import rederive
+
+    teaser = post("t", 9, audience="only_paid", body="<p>teaser words</p>")
+    raw = root / "raw/substack/zvi"
+    raw.mkdir(parents=True)
+    (raw / "9.json").write_text(json.dumps(teaser))
+    idx = Index.open(root)
+    from reading_archive.archive import save
+    save(idx, post_to_document(SRC, {**teaser, "audience": "everyone"}))  # old parser's view
+    assert len(idx.search("teaser")) == 1
+    teaser["truncated_body_text"] = "x"
+    (raw / "9.json").write_text(json.dumps(teaser))
+    assert rederive(root, idx, SRC) == (1, 1)
+    assert idx.search("teaser") == []

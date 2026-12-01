@@ -119,6 +119,10 @@ class Index:
         self.conn.execute("delete from sections where doc_key=?", (key,))
         self.conn.execute("delete from documents where key=?", (key,))
 
+    def delete(self, key: str) -> None:
+        with self.conn:
+            self._delete(key)
+
     def upsert(self, doc: Document, path: Path | None = None) -> bool:
         """Index ``doc``. Returns False (no-op) when the stored hash already matches."""
         row = self.conn.execute(

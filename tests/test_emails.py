@@ -11,7 +11,8 @@ from tests.conftest import make_doc
 
 
 def substack_email(*, audience: str = "only_paid", category: str = "post", preview: bool = False,
-                   subdomain: str = "slowboring", post_id: str = "220256943",
+                   subdomain: str = "matthewyglesias", post_id: str = "220256943",
+                   publication_id: str = "159185",
                    body: str = "<h3>The argument</h3><p>Moderates had wisdom.</p>") -> bytes:
     m = EmailMessage()
     m["Subject"] = "The lost wisdom of the Old Moderates"
@@ -20,7 +21,7 @@ def substack_email(*, audience: str = "only_paid", category: str = "post", previ
     m["List-Post"] = "<https://www.slowboring.com/p/the-lost-wisdom-of-the-old-moderates>"
     m["X-Mailgun-Variables"] = json.dumps({
         "category": category, "post_audience": audience, "post_id": post_id,
-        "post_type": "newsletter", "publication_id": "159185", "subdomain": subdomain})
+        "post_type": "newsletter", "publication_id": publication_id, "subdomain": subdomain})
     paywall = '<div data-component-name="Paywall">Keep reading</div>' if preview else ""
     m.set_content("plain")
     m.add_alternative(
@@ -63,9 +64,14 @@ def test_preview_and_non_posts_are_skipped() -> None:
     assert email_to_document(substack_email(), "chinatalk")[1].reason.startswith("out of scope")
 
 
-def test_local_drop_dir_classifies_by_subdomain() -> None:
-    source, out = email_to_document(substack_email(subdomain="astralcodexten"), None)
+def test_local_drop_dir_classifies_by_publication_id() -> None:
+    source, out = email_to_document(
+        substack_email(subdomain="astralcodexten", publication_id="89120"), None)
     assert source == "acx" and out.status == "archived"
+    # The real Slow Boring sender is matthewyglesias@, subdomain matthewyglesias.
+    assert email_to_document(substack_email(), None)[0] == "yglesias"
+    # R2 emails are classified by route tag only; an empty tag is out of scope, not sniffed.
+    assert email_to_document(substack_email(), "")[1].status == "skipped"
 
 
 def test_levine_email() -> None:
@@ -127,9 +133,13 @@ def test_ingest_processes_each_email_once_and_survives_bad_ones(root: Path) -> N
 
 def test_local_items(root: Path) -> None:
     (root / "inbox-eml").mkdir()
-    (root / "inbox-eml/paid.eml").write_bytes(substack_email(subdomain="astralcodexten"))
+    (root / "inbox-eml/original_msg.eml").write_bytes(substack_email(publication_id="89120"))
     r = ingest(root, Index.open(root), "local", local_items(root))
     assert r.archived == 1
+    # Same filename, different email (Gmail's default name): still processed.
+    (root / "inbox-eml/original_msg.eml").write_bytes(
+        substack_email(publication_id="89120", post_id="999"))
+    assert ingest(root, Index.open(root), "local", local_items(root)).archived == 1
 
 
 def test_encoded_subject_and_layout_tables() -> None:
@@ -141,3 +151,35 @@ def test_encoded_subject_and_layout_tables() -> None:
     _, out = email_to_document(raw, "yglesias")
     assert out.doc.title == "Caf\u00e9 \u2014 wisdom"
     assert "|" not in out.doc.body and "Real text." in out.doc.body
+
+
+def levine_with_subject(subject: str) -> bytes:
+    return levine_email().replace(b"Money Stuff: Lever the Predictions", subject.encode())
+
+
+def test_levine_slug_rules_and_non_issues() -> None:
+    _, out = email_to_document(levine_with_subject("Money Stuff: Banks Aren't 401(k)s"), "levine")
+    assert out.doc.key.endswith("/2026-03-12/banks-aren-t-401-k-s")
+    assert email_to_document(levine_with_subject("Money Stuff: The Podcast: Ep 3"), "levine"
+                             )[1].reason == "podcast announcement"
+    assert email_to_document(levine_with_subject("test Bloomberg"), "levine"
+                             )[1].reason == "not a Money Stuff issue"
+
+
+def test_reprocess_rekey_removes_the_orphan(root: Path) -> None:
+    idx = Index.open(root)
+    ingest(root, idx, "r2", [("m", lambda: (levine_with_subject("Money Stuff: Old Key"), "levine"))])
+    old = idx.conn.execute("select key, path from documents").fetchone()
+    ingest(root, idx, "r2", [("m", lambda: (levine_with_subject("Money Stuff: New Key"), "levine"))],
+           reprocess=True)
+    keys = [r[0] for r in idx.conn.execute("select key from documents")]
+    assert keys == [old["key"].replace("old-key", "new-key")]
+    assert not (root / old["path"]).exists()
+
+
+def test_email_fills_over_an_api_preview(root: Path) -> None:
+    idx = Index.open(root)
+    save(idx, make_doc(key="substack:159185:220256943", source="yglesias", body="teaser only",
+                       audience="only_paid"))
+    r = ingest(root, idx, "r2", [("a", lambda: (substack_email(), "yglesias"))])
+    assert r.archived == 1 and len(idx.search("Moderates wisdom")) == 1

@@ -43,6 +43,8 @@ def _parser() -> argparse.ArgumentParser:
     st.add_argument("--json", action="store_true")
 
     sub.add_parser("reindex", help="rebuild index.sqlite3 from docs/")
+    sub.add_parser("rederive", help="re-derive Substack docs from raw API JSON (after a "
+                   "parser change; no network)")
 
     sy = sub.add_parser("sync", help="fetch new documents from sources")
     sy.add_argument("--source", action="append", help="repeatable; default: all")
@@ -196,6 +198,13 @@ def main(argv: list[str] | None = None) -> int:
             return _show(idx, a)
         if a.cmd == "status":
             return _status(idx, a)
+        if a.cmd == "rederive":
+            from reading_archive import substack
+
+            for src in substack.SOURCES:
+                seen, changed = substack.rederive(idx.root, idx, src)
+                print(f"{src.name}: {seen} raw posts, {changed} documents changed")
+            return 0
         if a.cmd == "sync":
             return _sync(idx, a)
         if a.cmd == "reindex":
