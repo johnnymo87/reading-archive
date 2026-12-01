@@ -47,13 +47,19 @@ CIRCUIT_BREAKER = 5
 class SubstackSource:
     name: str
     base_url: str  # scheme + host, no trailing slash
+    # Paid posts published before this date (YYYY-MM-DD) are not kept at all: no paid email
+    # can ever fill them, and a title-only record is noise. Their fetch state stays
+    # ``paywalled``, so sync never refetches them and reconciliation counts them as expected.
+    paid_since: str | None = None
 
 
 SOURCES: tuple[SubstackSource, ...] = (
     SubstackSource("zvi", "https://thezvi.substack.com"),
     SubstackSource("acx", "https://www.astralcodexten.com"),
     # Slow Boring: free posts from the API; paid ones are filled from email (emails.py).
-    SubstackSource("yglesias", "https://www.slowboring.com"),
+    # Jonathan's paid subscription started 2026-02-19 (receipt in Gmail); before it he got
+    # only previews, and he chose not to keep pre-subscription paid posts (bead ad4.18).
+    SubstackSource("yglesias", "https://www.slowboring.com", paid_since="2026-02-19"),
 )
 
 
@@ -399,7 +405,7 @@ def sync_source(
         tmp.write_text(res.text, encoding="utf-8")
         tmp.replace(raw_dir / f"{post['id']}.json")
         paywalled = not doc.body
-        changed = _save_api_doc(idx, doc)
+        changed = _save_api_doc(idx, doc, src)
         _record(conn, src.name, slug, "paywalled" if paywalled else "ok", key=doc.key)
         report.fetched += 1
         report.changed += int(changed)
@@ -410,11 +416,24 @@ def sync_source(
     return report
 
 
-def _save_api_doc(idx: Index, doc: Document) -> bool:
+def _before_paid_since(src: SubstackSource, doc: Document) -> bool:
+    return (src.paid_since is not None and not doc.body and doc.audience != "everyone"
+            and doc.published < src.paid_since)
+
+
+def _save_api_doc(idx: Index, doc: Document, src: SubstackSource) -> bool:
     if not doc.body and _has_email_body(idx, doc.key):
         # The paid text already arrived another way (email): the API's empty/teaser answer
         # must never overwrite it.
         return False
+    if _before_paid_since(src, doc):
+        # Not kept; drop a title-only record an earlier run (or rederive) wrote.
+        path = idx.path_for(doc.key)
+        if path is None:
+            return False
+        idx.delete(doc.key)
+        path.unlink(missing_ok=True)
+        return True
     return save(idx, doc)[1]
 
 
@@ -427,7 +446,7 @@ def rederive(root: Path, idx: Index, src: SubstackSource) -> tuple[int, int]:
         post = json.loads(p.read_text(encoding="utf-8"))
         doc = post_to_document(src, post)
         seen += 1
-        changed += int(_save_api_doc(idx, doc))
+        changed += int(_save_api_doc(idx, doc, src))
         with conn:
             conn.execute("update substack_fetch set status=? where source=? and slug=?",
                          ("paywalled" if not doc.body else "ok", src.name, post.get("slug")))

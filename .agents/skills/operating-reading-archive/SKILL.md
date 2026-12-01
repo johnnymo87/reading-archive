@@ -57,7 +57,9 @@ forgotten, so it alerts again if it returns. `ra status` always shows everything
   `/api/v1/posts/<slug>` fetches each one, at most 1 request a second. The raw JSON is kept in
   `raw/substack/<source>/<post_id>.json`. Paid posts come back empty (ACX) or as a ~5 KB
   **teaser** (Slow Boring); both are stored as `paywalled` and never overwrite text that
-  arrived by email.
+  arrived by email. A source's `paid_since` (Slow Boring: 2026-02-19, when Jonathan's paid
+  subscription began) drops paid posts published before it entirely: they stay `paywalled` in
+  the fetch state (never refetched, counted in the sitemap summary) but have no document.
 - **Email (levine, yglesias, acx):** my-podcasts' R2 `inbox/raw/*.eml`, classified by the
   ingest worker's `route_tag` metadata, plus `/persist/reading-archive/inbox-eml/*.eml`
   (Gmail downloads, keyed by content hash). Raw copies are in `raw/email/<source>/`.

@@ -296,3 +296,47 @@ def test_rederive_from_raw(root: Path) -> None:
     (raw / "9.json").write_text(json.dumps(teaser))
     assert rederive(root, idx, SRC) == (1, 1)
     assert idx.search("teaser") == []
+
+
+def test_paid_posts_before_paid_since_are_not_kept(root: Path) -> None:
+    from reading_archive.archive import save
+    from reading_archive.substack import rederive
+
+    src = SubstackSource("zvi", "https://thezvi.substack.com", paid_since="2026-09-11")
+    old_paid = post("t", 9, audience="only_paid", body="")  # 2026-09-10: before the cutoff
+    old_free = post("ai-185-preference-cascade", 1, body="<p>free words</p>")
+    new_paid = {**post("paid-thing", 2, audience="only_paid", body=""),
+                "post_date": "2026-09-12T00:00:00Z"}
+    idx = Index.open(root)
+    stale = save(idx, post_to_document(src, old_paid))[0]  # written before the cutoff existed
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("t", "paid-thing",
+                                                                   "ai-185-preference-cascade"),
+                     api("t"): ok_json(old_paid), api("paid-thing"): ok_json(new_paid),
+                     api("ai-185-preference-cascade"): ok_json(old_free)})
+    r = sync_source(root, idx, src, http=http, sleep=lambda s: None)
+    assert r.paywalled == 2 and r.errors == 0
+    keys = {row[0] for row in idx.conn.execute("select key from documents")}
+    assert keys == {"substack:573100:1", "substack:573100:2"}
+    assert not stale.exists()
+    rec = reconcile(root, src)
+    assert (rec.ok, rec.paywalled, rec.missing, rec.unattempted) == (1, 2, [], 0)
+    # nothing re-fetches it, and rederive does not resurrect it
+    http.calls.clear()
+    sync_source(root, idx, src, http=http, sleep=lambda s: None)
+    assert http.calls == ["https://thezvi.substack.com/sitemap.xml"]
+    rederive(root, idx, src)
+    assert "substack:573100:9" not in {row[0] for row in idx.conn.execute("select key from documents")}
+
+
+def test_paid_since_keeps_an_email_body(root: Path) -> None:
+    from dataclasses import replace
+
+    from reading_archive.archive import save
+
+    src = SubstackSource("zvi", "https://thezvi.substack.com", paid_since="2026-09-11")
+    old_paid = post("t", 9, audience="only_paid", body="")
+    idx = Index.open(root)
+    save(idx, replace(post_to_document(src, old_paid), origin="email", body="the paid text\n"))
+    http = FakeHttp({"https://thezvi.substack.com/sitemap.xml": _sm("t"), api("t"): ok_json(old_paid)})
+    sync_source(root, idx, src, http=http, sleep=lambda s: None)
+    assert len(idx.search("paid text")) == 1
