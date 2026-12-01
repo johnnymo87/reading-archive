@@ -101,7 +101,7 @@ class Index:
     def open(cls, root: Path) -> Index:
         if not (root / SENTINEL_NAME).is_file():
             raise ArchiveRootMissing(f"{root}/{SENTINEL_NAME} sentinel not found")
-        conn = sqlite3.connect(root / INDEX_NAME)
+        conn = sqlite3.connect(root / INDEX_NAME, timeout=60)
         conn.row_factory = sqlite3.Row
         conn.execute("pragma foreign_keys = on")
         conn.execute("pragma journal_mode = wal")
@@ -118,6 +118,10 @@ class Index:
         self.conn.executemany("delete from sections_fts where rowid=?", [(i,) for i in ids])
         self.conn.execute("delete from sections where doc_key=?", (key,))
         self.conn.execute("delete from documents where key=?", (key,))
+
+    def delete(self, key: str) -> None:
+        with self.conn:
+            self._delete(key)
 
     def upsert(self, doc: Document, path: Path | None = None) -> bool:
         """Index ``doc``. Returns False (no-op) when the stored hash already matches."""
@@ -196,7 +200,10 @@ class Index:
         after: str | None = None,
         before: str | None = None,
         limit: int = 20,
+        per_doc: int | None = 1,
     ) -> list[Hit]:
+        """Best sections first. ``per_doc`` caps sections per document (default: the best one
+        only, so one long post cannot fill the page); ``None`` returns every section."""
         where = ["sections_fts match ?"]
         params: list[object] = []
         if source:
@@ -220,8 +227,9 @@ class Index:
             order by score limit ?
         """
         match = build_match_query(query)
+        fetch = limit if per_doc is None else limit * 10
         try:
-            rows = self.conn.execute(sql, [match, *params, limit]).fetchall()
+            rows = self.conn.execute(sql, [match, *params, fetch]).fetchall()
         except sqlite3.OperationalError as e:
             if any(w in str(e) for w in ("locked", "busy", "no such table", "disk")):
                 raise  # an operational failure, not a query-syntax problem
@@ -229,9 +237,15 @@ class Index:
             plain = " OR ".join(f'"{t}"' for t in re.findall(r"\w+", query))
             if not plain:
                 return []
-            rows = self.conn.execute(sql, [plain, *params, limit]).fetchall()
-        return [
-            Hit(r["key"], r["source"], r["published"], r["title"], r["heading"], r["url"],
-                r["audience"], r["snip"], r["score"])
-            for r in rows
-        ]
+            rows = self.conn.execute(sql, [plain, *params, fetch]).fetchall()
+        hits: list[Hit] = []
+        per: dict[str, int] = {}
+        for r in rows:
+            if per_doc is not None and per.get(r["key"], 0) >= per_doc:
+                continue
+            per[r["key"]] = per.get(r["key"], 0) + 1
+            hits.append(Hit(r["key"], r["source"], r["published"], r["title"], r["heading"],
+                            r["url"], r["audience"], r["snip"], r["score"]))
+            if len(hits) >= limit:
+                break
+        return hits

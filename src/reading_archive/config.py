@@ -27,3 +27,25 @@ def archive_root() -> Path:
             "(is /persist mounted? create the sentinel only on the real archive root)"
         )
     return root
+
+
+R2_SECRET_FILES = {
+    "account_id": ("RA_R2_ACCOUNT_ID", "/run/secrets/r2_account_id"),
+    "access_key_id": ("RA_R2_ACCESS_KEY_ID", "{root}/secrets/r2ro_access_key_id"),
+    "secret_access_key": ("RA_R2_SECRET_ACCESS_KEY", "{root}/secrets/r2ro_secret_access_key"),
+}
+
+
+def r2_credentials(root: Path) -> dict[str, str] | None:
+    """Read-only R2 credentials: env var, else file. ``None`` if any is unavailable."""
+    out: dict[str, str] = {}
+    for name, (env, path) in R2_SECRET_FILES.items():
+        value = os.environ.get(env)
+        if not value:
+            f = Path(path.format(root=root))
+            try:
+                value = f.read_text().strip()
+            except OSError:
+                return None
+        out[name] = value
+    return out

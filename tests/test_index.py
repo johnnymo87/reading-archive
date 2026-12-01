@@ -180,3 +180,10 @@ def test_link_targets_are_not_indexed(root: Path) -> None:
     idx = _index(root)
     idx.upsert(make_doc(body="read [here](https://lesswrong.com/how-a-cold-email-works)"))
     assert idx.search("cold") == []
+
+
+def test_one_hit_per_document_by_default(root: Path) -> None:
+    idx = _index(root)
+    idx.upsert(make_doc(body="## A\n\nbudget here\n\n## B\n\nbudget there\n"))
+    assert len(idx.search("budget")) == 1
+    assert len(idx.search("budget", per_doc=None)) == 2

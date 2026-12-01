@@ -52,6 +52,8 @@ class SubstackSource:
 SOURCES: tuple[SubstackSource, ...] = (
     SubstackSource("zvi", "https://thezvi.substack.com"),
     SubstackSource("acx", "https://www.astralcodexten.com"),
+    # Slow Boring: free posts from the API; paid ones are filled from email (emails.py).
+    SubstackSource("yglesias", "https://www.slowboring.com"),
 )
 
 
@@ -113,6 +115,26 @@ _CHROME_CLASSES = (
 )
 
 
+_TABLE_LINE = re.compile(r"\s*\|.*\|\s*")
+_EMPTY_ROW = re.compile(r"\s*\|[\s|:-]*\|\s*")
+
+
+def _drop_empty_tables(md: str) -> str:
+    """Email layout tables convert to tables of empty cells; drop a table only if *every*
+    row is empty (a real table keeps its ``| --- |`` separator)."""
+    out: list[str] = []
+    block: list[str] = []
+    for line in md.split("\n") + [""]:
+        if _TABLE_LINE.fullmatch(line):
+            block.append(line)
+            continue
+        if block and not all(_EMPTY_ROW.fullmatch(b) for b in block):
+            out += block
+        block = []
+        out.append(line)
+    return "\n".join(out[:-1])
+
+
 def html_to_markdown(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for cls in _CHROME_CLASSES:
@@ -139,12 +161,30 @@ def html_to_markdown(html: str) -> str:
             el.replace_with(f"[embed: {name}{' ' + m.group(1) if m else ''}]")
     md = markdownify(str(soup), heading_style="ATX", bullets="-", escape_underscores=False,
                      escape_asterisks=False, sup_symbol="^")
+    md = _drop_empty_tables(md)
     md = re.sub(r"\n{3,}", "\n\n", md)
     return md.strip() + "\n"
 
 
+def is_preview(post: dict) -> bool:
+    """A non-public post the API answered with a teaser rather than the post.
+
+    Paid ACX posts come back with an empty ``body_html``, but Slow Boring's come back with a
+    ~5 KB truncated body and no paywall marker (verified on make-housing-affordable-again:
+    5,472 chars of a 1,693-word post). Treating that as the post would archive a stub and
+    shut out the full-text email copy.
+    """
+    if (post.get("audience") or "everyone") == "everyone":
+        return False
+    if post.get("truncated_body_text"):
+        return True
+    words = len(BeautifulSoup(post.get("body_html") or "", "html.parser").get_text().split())
+    wc = post.get("wordcount") or 0
+    return not words or (wc and words < 0.8 * wc)
+
+
 def post_to_document(src: SubstackSource, post: dict) -> Document:
-    body_html = post.get("body_html") or ""
+    body_html = "" if is_preview(post) else (post.get("body_html") or "")
     body = html_to_markdown(body_html) if body_html.strip() else ""
     subtitle = (post.get("subtitle") or "").strip()
     if body and subtitle:
@@ -189,7 +229,7 @@ create table if not exists sitemap_slugs (
 
 
 def _state(root: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(root / "state.sqlite3")
+    conn = sqlite3.connect(root / "state.sqlite3", timeout=60)
     conn.executescript(_STATE_SCHEMA)
     return conn
 
@@ -271,16 +311,17 @@ def _store_sitemap(conn: sqlite3.Connection, src: str, entries: dict[str, str]) 
         )
 
 
-def _has_body(idx: Index, key: str) -> bool:
+def _has_email_body(idx: Index, key: str) -> bool:
     path = idx.path_for(key)
     if path is None or not path.exists():
         return False
     from reading_archive.store import read_doc
 
     try:
-        return bool(read_doc(path).body.strip())
+        d = read_doc(path)
     except (ValueError, KeyError, TypeError, OSError):
         return False
+    return d.origin == "email" and bool(d.body.strip())
 
 
 def sync_source(
@@ -358,12 +399,7 @@ def sync_source(
         tmp.write_text(res.text, encoding="utf-8")
         tmp.replace(raw_dir / f"{post['id']}.json")
         paywalled = not doc.body
-        if paywalled and _has_body(idx, doc.key):
-            # The paid text already arrived another way (email, T3): an anonymous API fetch
-            # returns an empty body and must never overwrite it.
-            changed = False
-        else:
-            _, changed = save(idx, doc)
+        changed = _save_api_doc(idx, doc)
         _record(conn, src.name, slug, "paywalled" if paywalled else "ok", key=doc.key)
         report.fetched += 1
         report.changed += int(changed)
@@ -372,6 +408,31 @@ def sync_source(
             log(f"{src.name}: {n + 1}/{len(todo)} fetched")
     conn.close()
     return report
+
+
+def _save_api_doc(idx: Index, doc: Document) -> bool:
+    if not doc.body and _has_email_body(idx, doc.key):
+        # The paid text already arrived another way (email): the API's empty/teaser answer
+        # must never overwrite it.
+        return False
+    return save(idx, doc)[1]
+
+
+def rederive(root: Path, idx: Index, src: SubstackSource) -> tuple[int, int]:
+    """Re-derive every document of ``src`` from its stored raw API JSON (the truth) with the
+    current parser. Returns ``(seen, changed)``. No network."""
+    conn = _state(root)
+    seen = changed = 0
+    for p in sorted((root / "raw" / "substack" / src.name).glob("*.json")):
+        post = json.loads(p.read_text(encoding="utf-8"))
+        doc = post_to_document(src, post)
+        seen += 1
+        changed += int(_save_api_doc(idx, doc))
+        with conn:
+            conn.execute("update substack_fetch set status=? where source=? and slug=?",
+                         ("paywalled" if not doc.body else "ok", src.name, post.get("slug")))
+    conn.close()
+    return seen, changed
 
 
 def retry_failed(root: Path, src: SubstackSource) -> int:
