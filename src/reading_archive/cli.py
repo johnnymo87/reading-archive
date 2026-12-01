@@ -1,0 +1,115 @@
+"""``ra``: the reading-archive command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import textwrap
+from datetime import date
+
+from reading_archive.config import ArchiveRootMissing, archive_root
+from reading_archive.index import Index
+from reading_archive.status import source_status, sources
+from reading_archive.store import read_doc
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="ra", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("search", help="BM25-ranked section search")
+    s.add_argument("query")
+    s.add_argument("--source")
+    s.add_argument("--after", help="published on/after YYYY-MM-DD")
+    s.add_argument("--before", help="published before YYYY-MM-DD")
+    s.add_argument("-n", type=int, default=10)
+    s.add_argument("--json", action="store_true")
+
+    sh = sub.add_parser("show", help="print a document by key or URL")
+    sh.add_argument("key")
+
+    st = sub.add_parser("status", help="per-source coverage and gaps")
+    st.add_argument("--source")
+    st.add_argument("--json", action="store_true")
+
+    sub.add_parser("reindex", help="rebuild index.sqlite3 from docs/")
+    return p
+
+
+def _search(idx: Index, a: argparse.Namespace) -> int:
+    hits = idx.search(a.query, source=a.source, after=a.after, before=a.before, limit=a.n)
+    if a.json:
+        print(json.dumps([h.to_dict() for h in hits], indent=2, ensure_ascii=False))
+        return 0 if hits else 1
+    if not hits:
+        print("no hits (run `ra status` before trusting a miss)", file=sys.stderr)
+        return 1
+    for i, h in enumerate(hits, 1):
+        where = f"{h.title} › {h.heading}" if h.heading else h.title
+        paid = "" if h.audience in ("everyone", "unknown") else f" [{h.audience}]"
+        print(f"{i:>2}. {h.published or '????-??-??'}  {h.source}{paid}  {where}")
+        print(f"    {h.url}")
+        print(textwrap.indent(textwrap.fill(h.snippet.replace("\n", " "), 100), "    "))
+        print(f"    key={h.key}")
+    return 0
+
+
+def _show(idx: Index, a: argparse.Namespace) -> int:
+    row = idx.get(a.key)
+    if row is None or not row["path"]:
+        print(f"not found: {a.key}", file=sys.stderr)
+        return 1
+    doc = read_doc(idx.root / row["path"])
+    print(f"# {doc.title}\n\n{doc.published}  {doc.source}  {doc.url}\n")
+    print(doc.body)
+    return 0
+
+
+def _status(idx: Index, a: argparse.Namespace) -> int:
+    today = date.today()
+    names = [a.source] if a.source else sources(idx)
+    stats = [source_status(idx, n, today=today) for n in names]
+    if a.json:
+        print(json.dumps([s.__dict__ for s in stats], default=str, indent=2))
+        return 0
+    if not stats:
+        print("archive is empty")
+    for s in stats:
+        print(f"{s.source}: {s.documents} docs ({s.paywalled} paywalled), "
+              f"{s.first} → {s.last}, newest {s.newest_age_days}d old")
+        for a_, b in s.gaps:
+            print(f"  GAP: nothing between {a_} and {b} ({(b - a_).days} days)")
+        for note in s.notes:
+            print(f"  {note}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    a = _parser().parse_args(argv)
+    try:
+        root = archive_root()
+    except ArchiveRootMissing as e:
+        print(f"ra: {e}", file=sys.stderr)
+        return 2
+    idx = Index.open(root)
+    try:
+        if a.cmd == "search":
+            return _search(idx, a)
+        if a.cmd == "show":
+            return _show(idx, a)
+        if a.cmd == "status":
+            return _status(idx, a)
+        if a.cmd == "reindex":
+            n = idx.reindex()
+            print(f"indexed {n} documents")
+            for key, a_, b in idx.duplicates:
+                print(f"DUPLICATE key {key}: {a_} and {b}", file=sys.stderr)
+            return 1 if idx.duplicates else 0
+    finally:
+        idx.close()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

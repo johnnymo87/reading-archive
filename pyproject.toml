@@ -1,0 +1,23 @@
+[project]
+name = "reading-archive"
+version = "0.1.0"
+description = "Permanent searchable personal reading archive (SQLite FTS5)"
+readme = "README.md"
+authors = [
+    { name = "Jonathan Mohrbacher", email = "jonathan.mohrbacher@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+ra = "reading_archive.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
