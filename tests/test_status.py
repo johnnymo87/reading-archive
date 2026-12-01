@@ -18,9 +18,9 @@ def test_find_gaps_uses_median_interval_with_floor() -> None:
 def test_source_status(root: Path) -> None:
     idx = Index.open(root)
     for i, d in enumerate(["2026-06-01", "2026-06-02", "2026-06-03", "2026-09-25", "2026-09-26"]):
-        idx.upsert(make_doc(key=f"k{i}", published=d))
-    idx.upsert(make_doc(key="p", published="2026-09-27", audience="only_paid", body=""))
-    st = source_status(idx, "zvi", today=date(2026, 10, 1))
+        idx.upsert(make_doc(key=f"k{i}", source="levine", published=d))
+    idx.upsert(make_doc(key="p", source="levine", published="2026-09-27", audience="only_paid", body=""))
+    st = source_status(idx, "levine", today=date(2026, 10, 1))
     assert st.documents == 6
     assert st.first == date(2026, 6, 1) and st.last == date(2026, 9, 27)
     assert st.newest_age_days == 4

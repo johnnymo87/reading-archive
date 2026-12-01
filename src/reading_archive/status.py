@@ -50,6 +50,12 @@ def sources(idx: Index) -> list[str]:
     return [r[0] for r in idx.conn.execute("select distinct source from documents order by 1")]
 
 
+def _has_sitemap(source: str) -> bool:
+    from reading_archive.substack import SOURCES
+
+    return any(s.name == source for s in SOURCES)
+
+
 def _substack_notes(idx: Index, source: str) -> list[str]:
     from reading_archive.substack import SOURCES, reconcile
 
@@ -90,6 +96,8 @@ def source_status(idx: Index, source: str, *, today: date) -> SourceStatus:
         first=first,
         last=last,
         newest_age_days=(today - last).days if last else None,
-        gaps=find_gaps(days),
+        # Sources with a sitemap are reconciled against it; the calendar heuristic is only for
+        # sources without a list of what should exist (it false-alarms on irregular posting).
+        gaps=[] if _has_sitemap(source) else find_gaps(days),
         notes=_substack_notes(idx, source),
     )

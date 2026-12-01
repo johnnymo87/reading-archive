@@ -166,7 +166,7 @@ def test_sitemap_failure_raises(root: Path) -> None:
 
 
 def test_known_sources() -> None:
-    assert {s.name for s in SOURCES} == {"zvi", "acx"}
+    assert {s.name for s in SOURCES} == {"zvi", "acx", "yglesias"}
 
 
 def _sm(*slugs: str) -> FetchResult:

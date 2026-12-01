@@ -52,6 +52,8 @@ class SubstackSource:
 SOURCES: tuple[SubstackSource, ...] = (
     SubstackSource("zvi", "https://thezvi.substack.com"),
     SubstackSource("acx", "https://www.astralcodexten.com"),
+    # Slow Boring: free posts from the API; paid ones are filled from email (emails.py).
+    SubstackSource("yglesias", "https://www.slowboring.com"),
 )
 
 
@@ -139,6 +141,8 @@ def html_to_markdown(html: str) -> str:
             el.replace_with(f"[embed: {name}{' ' + m.group(1) if m else ''}]")
     md = markdownify(str(soup), heading_style="ATX", bullets="-", escape_underscores=False,
                      escape_asterisks=False, sup_symbol="^")
+    # Email layout tables convert to rows of empty cells; drop rows with no text.
+    md = "\n".join(ln for ln in md.split("\n") if not re.fullmatch(r"\s*\|[\s|:-]*\|\s*", ln))
     md = re.sub(r"\n{3,}", "\n\n", md)
     return md.strip() + "\n"
 

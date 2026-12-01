@@ -32,6 +32,8 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--before", type=_iso, help="published before YYYY-MM-DD")
     s.add_argument("-n", type=int, default=10)
     s.add_argument("--json", action="store_true")
+    s.add_argument("--all-sections", action="store_true",
+                   help="list every matching section (default: best section per document)")
 
     sh = sub.add_parser("show", help="print a document by key or URL")
     sh.add_argument("key")
@@ -47,11 +49,14 @@ def _parser() -> argparse.ArgumentParser:
     sy.add_argument("--limit", type=int, help="max posts to fetch per source this run")
     sy.add_argument("--retry-failed", action="store_true",
                     help="reset the retry budget of slugs that failed before")
+    sy.add_argument("--reprocess-email", action="store_true",
+                    help="re-parse every email, not only new ones (after a parser change)")
     return p
 
 
 def _search(idx: Index, a: argparse.Namespace) -> int:
-    hits = idx.search(a.query, source=a.source, after=a.after, before=a.before, limit=a.n)
+    hits = idx.search(a.query, source=a.source, after=a.after, before=a.before, limit=a.n,
+                      per_doc=None if a.all_sections else 1)
     if a.json:
         print(json.dumps([h.to_dict() for h in hits], indent=2, ensure_ascii=False))
         return 0 if hits else 1
@@ -102,7 +107,7 @@ def _sync(idx: Index, a: argparse.Namespace) -> int:
     from reading_archive import substack
 
     wanted = set(a.source or [])
-    known = {s.name for s in substack.SOURCES}
+    known = {s.name for s in substack.SOURCES} | {"email"}
     if wanted - known:
         print(f"unknown source(s): {sorted(wanted - known)}; known: {sorted(known)}",
               file=sys.stderr)
@@ -135,6 +140,43 @@ def _sync_locked(idx: Index, a: argparse.Namespace, wanted: set[str]) -> int:
               f"({r.changed} changed, {r.paywalled} paywalled), {r.gone} gone, "
               f"{r.errors} errors{', STOPPED EARLY (blocked)' if r.rate_limited else ''}")
         if r.errors or r.rate_limited:
+            rc = 1
+    if not wanted or "email" in wanted:
+        rc = max(rc, _sync_email(idx, a))
+    return rc
+
+
+def _sync_email(idx: Index, a: argparse.Namespace) -> int:
+    from reading_archive import emails
+    from reading_archive.config import r2_credentials
+
+    rc = 0
+    log = lambda m: print(m, file=sys.stderr, flush=True)  # noqa: E731
+    origins: list[tuple[str, object]] = [("local", emails.local_items(idx.root))]
+    creds = r2_credentials(idx.root)
+    if creds is None:
+        print("email/r2: SKIPPED: read-only R2 credentials unavailable", file=sys.stderr)
+        rc = 1
+    else:
+        import boto3
+
+        client = boto3.client(
+            "s3", endpoint_url=f"https://{creds['account_id']}.r2.cloudflarestorage.com",
+            aws_access_key_id=creds["access_key_id"],
+            aws_secret_access_key=creds["secret_access_key"], region_name="auto")
+        origins.append(("r2", emails.r2_items(client)))
+    for origin, items in origins:
+        try:
+            r = emails.ingest(idx.root, idx, origin, items, log=log,  # type: ignore[arg-type]
+                              reprocess=a.reprocess_email)
+        except Exception as e:  # listing failure etc.
+            print(f"email/{origin}: FAILED: {type(e).__name__}: {e}", file=sys.stderr)
+            rc = 1
+            continue
+        skipped = ", ".join(f"{k}: {v}" for k, v in sorted(r.skipped.items()))
+        print(f"email/{origin}: {r.seen} new, {r.archived} archived, {r.unchanged} unchanged, "
+              f"{r.errors} errors{'; skipped ' + skipped if skipped else ''}")
+        if r.errors:
             rc = 1
     return rc
 
