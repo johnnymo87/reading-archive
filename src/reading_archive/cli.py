@@ -8,6 +8,7 @@ import sys
 import textwrap
 from datetime import date
 
+from reading_archive.check import record_sync_ok
 from reading_archive.config import ArchiveRootMissing, archive_root
 from reading_archive.index import Index
 from reading_archive.status import source_status, sources
@@ -41,6 +42,12 @@ def _parser() -> argparse.ArgumentParser:
     st = sub.add_parser("status", help="per-source coverage and gaps")
     st.add_argument("--source")
     st.add_argument("--json", action="store_true")
+    st.add_argument("--check", action="store_true",
+                    help="print only problems due for an alert (new, or a still-open condition "
+                    "last reported 3+ days ago) and exit 1 if there are any")
+
+    b = sub.add_parser("backup", help="commit docs/ and push it to its git remote")
+    b.add_argument("--no-push", action="store_true")
 
     sub.add_parser("reindex", help="rebuild index.sqlite3 from docs/")
     sub.add_parser("rederive", help="re-derive Substack docs from raw API JSON (after a "
@@ -86,7 +93,25 @@ def _show(idx: Index, a: argparse.Namespace) -> int:
     return 0
 
 
+def _check(idx: Index) -> int:
+    from datetime import UTC, datetime
+
+    from reading_archive.check import find_problems, to_report
+
+    now = datetime.now(UTC)
+    problems = find_problems(idx, now=now)
+    due = to_report(idx.root, problems, now=now)
+    for p in due:
+        print(p.text)
+    quiet = len(problems) - len(due)
+    if quiet:
+        print(f"({quiet} known problem(s) not re-reported; see `ra status`)", file=sys.stderr)
+    return 1 if due else 0
+
+
 def _status(idx: Index, a: argparse.Namespace) -> int:
+    if a.check:
+        return _check(idx)
     today = date.today()
     names = [a.source] if a.source else sources(idx)
     stats = [source_status(idx, n, today=today) for n in names]
@@ -143,6 +168,8 @@ def _sync_locked(idx: Index, a: argparse.Namespace, wanted: set[str]) -> int:
               f"{r.errors} errors{', STOPPED EARLY (blocked)' if r.rate_limited else ''}")
         if r.errors or r.rate_limited:
             rc = 1
+        else:
+            record_sync_ok(idx.root, src.name)
     if not wanted or "email" in wanted:
         rc = max(rc, _sync_email(idx, a))
     return rc
@@ -180,6 +207,8 @@ def _sync_email(idx: Index, a: argparse.Namespace) -> int:
               f"{r.errors} errors{'; skipped ' + skipped if skipped else ''}")
         if r.errors:
             rc = 1
+    if rc == 0:
+        record_sync_ok(idx.root, "email")
     return rc
 
 
@@ -207,6 +236,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.cmd == "sync":
             return _sync(idx, a)
+        if a.cmd == "backup":
+            from reading_archive.backup import backup
+
+            return backup(idx.root, push=not a.no_push)
         if a.cmd == "reindex":
             n = idx.reindex()
             print(f"indexed {n} documents")

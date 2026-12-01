@@ -8,16 +8,19 @@ any hole in it.
 - **Data:** `/persist/reading-archive/` (`docs/` markdown, `raw/` source of truth,
   `index.sqlite3` search index, `state.sqlite3` sync state). Commands refuse to run unless
   the sentinel `/persist/reading-archive/.archive-root` exists.
-- **CLI:** `uv run --project ~/projects/reading-archive ra <search|show|status|sync|reindex|rederive>`
+- **CLI:** `uv run --project ~/projects/reading-archive ra <search|show|status|sync|reindex|rederive|backup>`
 - **Design:** `docs/plans/2026-12-01-reading-archive-design.md`. Work tracking: epic
   `my-podcasts-ad4` in `~/projects/my-podcasts`' beads.
+- **Schedule:** user timer `reading-archive-sync` (05:00 and 21:00 ET; workstation
+  `users/dev/reading-archive.nix`) runs `ra sync`, `ra backup`, `ra status --check` from this
+  checkout's `main`, alerting on Telegram. Merging to main and pulling here is the deploy.
 - **Tests:** `uv run pytest -q`; CI runs the same on every PR.
 
 ## Skills
 
 | Skill | Use when |
 |---|---|
-| `.agents/skills/searching-reading-archive/SKILL.md` | finding something Jonathan read ("that Zvi post where...") |
+| `searching-reading-archive` (system-wide, from workstation `assets/opencode/skills/`) | finding something Jonathan read ("that Zvi post where...") |
 | `.agents/skills/operating-reading-archive/SKILL.md` | sync failures, gaps in `ra status`, adding a source, rebuilding |
 
 ## Related
