@@ -50,6 +50,29 @@ def sources(idx: Index) -> list[str]:
     return [r[0] for r in idx.conn.execute("select distinct source from documents order by 1")]
 
 
+def _substack_notes(idx: Index, source: str) -> list[str]:
+    from reading_archive.substack import SOURCES, reconcile
+
+    src = next((s for s in SOURCES if s.name == source), None)
+    if src is None:
+        return []
+    rec = reconcile(idx.root, src)
+    if not rec.sitemap_counts:
+        return ["sitemap never fetched: run `ra sync`"]
+    notes = [f"sitemap {rec.expected} (as of {rec.last_sitemap_at}): {rec.ok} archived, "
+             f"{rec.paywalled} paywalled, {len(rec.gone)} gone, {len(rec.missing)} failing, "
+             f"{rec.unattempted} not yet fetched"]
+    if rec.missing:
+        notes.append("MISSING: " + ", ".join(rec.missing[:8]) + (" …" if len(rec.missing) > 8 else ""))
+    if rec.given_up:
+        notes.append(f"GAVE UP after retries: {', '.join(rec.given_up[:8])}")
+    if rec.dropped:
+        notes.append(f"DROPPED from sitemap: {', '.join(rec.dropped[:8])}")
+    elif rec.shrank:
+        notes.append(f"SITEMAP SHRANK: {rec.sitemap_counts[-2]} -> {rec.sitemap_counts[-1]}")
+    return notes
+
+
 def source_status(idx: Index, source: str, *, today: date) -> SourceStatus:
     rows = idx.conn.execute(
         "select published, audience, (select count(*) from sections s where s.doc_key = key) "
@@ -68,4 +91,5 @@ def source_status(idx: Index, source: str, *, today: date) -> SourceStatus:
         last=last,
         newest_age_days=(today - last).days if last else None,
         gaps=find_gaps(days),
+        notes=_substack_notes(idx, source),
     )

@@ -7,7 +7,11 @@ authors = [
     { name = "Jonathan Mohrbacher", email = "jonathan.mohrbacher@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "httpx>=0.29.0",
+    "markdownify>=1.2.4",
+]
 
 [project.scripts]
 ra = "reading_archive.cli:main"

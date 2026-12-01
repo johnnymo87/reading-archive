@@ -50,6 +50,19 @@ create virtual table if not exists sections_fts using fts5(
 );
 """
 
+_MD_LINK = re.compile(r"\]\((?:[^()\s]|\([^()\s]*\))*\)")
+_BARE_URL = re.compile(r"<?https?://\S+>?")
+
+
+def searchable_text(md: str) -> str:
+    """What gets indexed: the markdown minus link targets and bare URLs.
+
+    ``docs/`` keeps the URLs. Indexed, they were 11% of all text and pure noise: a Zvi roundup
+    ranked first for "cold email" because a link *target* was ``.../how-a-cold-email-...``.
+    """
+    return _BARE_URL.sub(" ", _MD_LINK.sub("]", md))
+
+
 _FTS_SYNTAX = re.compile(r'"|\b(AND|OR|NOT|NEAR)\b|\*|\^|\(|\)|:')
 
 
@@ -126,7 +139,7 @@ class Index:
             (doc.key, doc.source, doc.url, doc.title, doc.author, doc.published,
              doc.audience, doc.origin, rel, doc.content_sha256),
         )
-        for ord_, sec in enumerate(split_sections(doc.body)):
+        for ord_, sec in enumerate(split_sections(searchable_text(doc.body))):
             cur = self.conn.execute(
                 "insert into sections(doc_key, ord, heading) values (?,?,?)",
                 (doc.key, ord_, sec.heading),
