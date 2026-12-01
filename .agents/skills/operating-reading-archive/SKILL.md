@@ -1,6 +1,6 @@
 ---
 name: operating-reading-archive
-description: Use when the reading archive's sync fails or alerts, `ra status` shows MISSING/GAP/DROPPED/GAVE UP lines, a parser change needs to reach existing documents, a new Substack source is to be added, or the archive's data or credentials need recovering.
+description: Use when the reading archive's sync fails (sync is manual until the T5 timer lands), `ra status` shows MISSING/GAP/DROPPED/GAVE UP lines, a parser change needs to reach existing documents, a new Substack source is to be added, or the archive's data or credentials need recovering.
 ---
 
 # Operating the Reading Archive
@@ -8,7 +8,7 @@ description: Use when the reading archive's sync fails or alerts, `ra status` sh
 ```bash
 cd ~/projects/reading-archive
 RA="uv run ra"
-$RA status                      # coverage per source; read every non-summary line
+$RA status                      # coverage per source; check the summary counts AND every extra line
 $RA sync [--source zvi|acx|yglesias|email] [--limit N] [--retry-failed] [--reprocess-email]
 $RA rederive                    # rebuild Substack docs from raw/ JSON with current parser (offline)
 $RA reindex                     # rebuild index.sqlite3 from docs/ (full rebuild)
@@ -26,16 +26,17 @@ $RA reindex                     # rebuild index.sqlite3 from docs/ (full rebuild
   (Gmail downloads, keyed by content hash). Raw copies are in `raw/email/<source>/`.
   Substack emails share the API key `substack:<publication_id>:<post_id>`, so a paid email fills the
   paywalled document.
-- **Truth order:** `raw/` > `docs/` > `index.sqlite3`. Each can be rebuilt from the one before
-  it (`rederive` / `--reprocess-email`, then `reindex`).
+- **Truth order:** `raw/substack/` > `docs/` > `index.sqlite3`; `rederive` then `reindex`
+  rebuild downstream. For email, the truth is R2 `inbox/raw` and `inbox-eml/` (what
+  `--reprocess-email` re-reads); `raw/email/` is a backup copy that no command replays.
 
 ## Reading `ra status`
 
 | Line | Meaning | Do |
 |---|---|---|
-| `N failing` / `MISSING: slugs` | fetch errors under the retry cap | wait for the next sync |
-| `GAVE UP after retries` | 3 failures | check one by hand (`curl <base>/api/v1/posts/<slug>`), then `ra sync --retry-failed` |
-| `N not yet fetched` | sitemap slugs not attempted (a `--limit` run, or a run cut short) | `ra sync` |
+| `N failing` (summary count) / `MISSING: slugs` | every slug whose fetch errored, including given-up ones | those not also under GAVE UP retry on the next sync |
+| `GAVE UP after retries` | 3 failures; never retried automatically | check one by hand (`curl <base>/api/v1/posts/<slug>`), then `ra sync --retry-failed` |
+| `N not yet fetched` (summary count) | sitemap slugs not attempted (a `--limit` run, or a run cut short) | `ra sync` |
 | `DROPPED from sitemap` / `SITEMAP SHRANK` | posts deleted or unlisted upstream | look; the archived copy is kept |
 | `GAP:` (levine only) | no issues for longer than usual | Levine takes breaks; check R2 before worrying |
 | `sitemap never fetched` | source never synced | `ra sync --source <name>` |
@@ -45,17 +46,24 @@ charges no further retry attempts. Re-run it later.
 
 ## After changing a parser
 
-- `substack.html_to_markdown` / `post_to_document`: run `ra rederive`.
-- `emails.py`: run `ra sync --source email --reprocess-email`. If an email now maps to a new
-  key, the document from its old key is deleted.
-- `sections.py` or the FTS schema: run `ra reindex`.
+- `substack.post_to_document`: run `ra rederive`.
+- `substack.html_to_markdown` (shared by both paths): `ra rederive` **and**
+  `ra sync --source email --reprocess-email`.
+- `emails.py`: run `ra sync --source email --reprocess-email`. If an email now maps to a
+  different key, the old key's document is deleted, but only if it came from email and no other
+  email produces that key. An email that is now skipped deletes nothing.
+- `sections.py`, `searchable_text` or the FTS schema/tokenizer: `ra reindex` (it drops and
+  recreates the tables).
 
 ## Adding a Substack source
 
 1. Add `SubstackSource("<name>", "https://<host>")` to `SOURCES` in `src/reading_archive/substack.py`.
-2. For its paid emails, add its `publication_id` to `PUBLICATION_SOURCES` in `emails.py`, and,
-   if my-podcasts routes it, its route tag to `ROUTE_SOURCES`.
-3. Update the test that pins `SOURCES`, open a PR, and after merge run `ra sync --source <name>`
+2. For its paid emails in R2, add its route tag to `ROUTE_SOURCES` in `emails.py`. Only R2 emails
+   carry a tag, and my-podcasts' ingest worker must already emit it. For Gmail drops into
+   `inbox-eml/`, add its `publication_id` to `PUBLICATION_SOURCES` (and a sender hint to
+   `SENDER_SOURCES`).
+3. Add it to the source list in `searching-reading-archive`, update the test that pins
+   `SOURCES`, open a PR, and after merge run `ra sync --source <name>`
    (a backfill runs at about 1.4 s per post).
 
 ## Safety

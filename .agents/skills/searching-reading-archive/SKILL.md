@@ -1,6 +1,6 @@
 ---
 name: searching-reading-archive
-description: Use when looking for something Jonathan read in Zvi, Astral Codex Ten, Matt Levine or Slow Boring, especially from a vague memory ("that post where an AI with a budget emailed people", "a few weeks ago"), or before concluding a remembered piece doesn't exist.
+description: Use when looking for something Jonathan read in Zvi Mowshowitz (Don't Worry About the Vase), Astral Codex Ten (Scott Alexander), Matt Levine (Money Stuff) or Matt Yglesias (Slow Boring), especially from a vague memory ("that post where an AI with a budget emailed people", "a few weeks ago"), or before concluding a remembered piece doesn't exist.
 ---
 
 # Searching the Reading Archive
@@ -22,7 +22,9 @@ URL, a snippet with `[matched]` terms, and `key=` for `ra show`.
 ## The procedure
 
 1. **Run `ra status` before trusting a miss.** Check the source covers the window, the newest
-   document is recent, and there are no `MISSING`, `GAP` or `not yet fetched` lines. An archive
+   document is recent, the summary line's `failing` and `not yet fetched` counts are 0, and
+   there are no `MISSING`, `GAP` or `sitemap never fetched` lines. A source with no documents
+   at all is not listed; use `ra status --source <name>`. An archive
    can look fresh at the top and still have a hole in the middle, and that hole is where the
    story you can't find will be.
 2. **Double the remembered time window**, or drop it. People underestimate how long ago they
@@ -33,7 +35,9 @@ URL, a snippet with `[matched]` terms, and `key=` for `ra show`.
    - the text said: "token budget", "die when their compute budget runs out", "email from an AI agent"
    - `"AI budget cold emailed people"` ranked it 2nd; `"AI agent emailed people token budget"` ranked it 1st.
 4. **Use phrases and operators only after a hit tells you the exact wording:**
-   `"compute budget" NEAR agent`, `iLand*`, `heading:survive`.
+   `NEAR("compute budget" agent, 20)`, `iLand*`, `heading:survive`. Once a query contains any
+   FTS5 syntax (`"`, `:`, `*`, `(`, upper-case `AND/OR/NOT/NEAR`), it is passed through as written
+   and bare words are **AND'ed**, not OR'ed.
 5. **Grep is the last resort:** `rg -il "ilands" /persist/reading-archive/docs/zvi`.
 6. **Report** title, section, date and URL, plus a quote from `ra show`.
 

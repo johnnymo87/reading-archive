@@ -290,7 +290,7 @@ def ingest(
         else:
             report.skipped[reason] = report.skipped.get(reason, 0) + 1
         old_key = prior.get(item_id)
-        if old_key and old_key != key:
+        if old_key and key and old_key != key:  # re-keyed; a now-skipped email deletes nothing
             _drop_orphan(conn, idx, old_key, item_id)
         with conn:
             conn.execute(
