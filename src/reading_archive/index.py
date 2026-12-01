@@ -174,9 +174,12 @@ class Index:
                 self.duplicates.append((doc.key, docs[doc.key][1], p))
             docs[doc.key] = (doc, p)
         with self.conn:
-            self.conn.execute("delete from sections_fts")
-            self.conn.execute("delete from sections")
-            self.conn.execute("delete from documents")
+            # Drop and recreate (not just delete rows) so a schema or tokenizer change in
+            # _SCHEMA reaches an existing index.
+            self.conn.execute("drop table if exists sections_fts")
+            self.conn.execute("drop table if exists sections")
+            self.conn.execute("drop table if exists documents")
+            self.conn.executescript(_SCHEMA)
             for doc, p in docs.values():
                 self._insert(doc, p)
         return len(docs)
